@@ -250,6 +250,12 @@ That forces a fresh PDU session so the cell adds the SCG, and it works
 in the real-world case where the modem's NAS re-attaches but the
 existing bearer keeps a stale "no SCG" state.
 
+netifd drops an interface's autostart on `ifdown`, so the watchdog owns
+bringing it back: a failing `ifdown` or `ifup` is retried (3 attempts,
+5 s apart), a slow teardown still gets its `ifup` after 30 s, and an
+`ifup` that keeps failing is retried every poll, with a Telegram alert,
+until the interface is up again.
+
 There used to be a cheaper first stage, `mode_toggle`
 (`mmcli --set-allowed-modes='4g'` then restore). It was removed in
 1.7.0: on 2026-08-12 a `mode_toggle` wedged the RM520N's USB-side AT

@@ -14,7 +14,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=quectel-5g-tools
-PKG_VERSION:=1.11.2
+PKG_VERSION:=1.11.3
 PKG_RELEASE:=1
 
 PKG_LICENSE:=MIT
@@ -56,7 +56,7 @@ define Package/quectel-5g-tools/description
     - 5g-monitor: Real-time TUI monitor with signal quality display and beeps
     - 5g-led-bars: procd service driving the GL-X3000 5G signal LEDs from RSRP
     - 5g-watchdog: procd service that detects NSA NR SCG drops via AT
-      and forces a re-attach (mode_toggle, then bearer_reconnect).
+      and forces a re-attach (bearer_reconnect).
     - at: Simple AT command wrapper
     - 5g-lock: Band and cell locking utility
     - Prometheus collector for prometheus-node-exporter-lua

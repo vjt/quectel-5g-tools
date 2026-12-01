@@ -1,0 +1,159 @@
+#!/usr/bin/env lua
+-- Test script for quectel.bearer (5g-watchdog's bearer_reconnect)
+--
+-- The watchdog takes the bearer interface down to force a fresh attach,
+-- so it owns bringing it back. `ifdown` makes netifd drop the
+-- interface's autostart: an interface the watchdog downed and failed to
+-- up stays down until someone ups it by hand or the router reboots.
+-- Until 1.11.2 the watchdog could not even see ifdown/ifup fail (Lua
+-- 5.1 popen exit codes), and on a slow teardown it gave up without any
+-- ifup at all.
+
+package.path = "lua/?.lua;lua/?/init.lua;/usr/lib/lua/?.lua;/usr/lib/lua/?/init.lua;" .. package.path
+
+local bearer = require("quectel.bearer")
+
+local passed = 0
+local failed = 0
+
+local function test(name, condition)
+    if condition then
+        print(string.format("  [OK] %s", name))
+        passed = passed + 1
+    else
+        print(string.format("  [FAIL] %s", name))
+        failed = failed + 1
+    end
+end
+
+-- Fake world. rc[verb] is the list of exit statuses the next calls of
+-- that verb return (0 once the list runs out). down_after is how many
+-- ifstatus polls after ifdown it takes netifd to report the interface
+-- down (nil = never).
+local function world(opts)
+    opts = opts or {}
+    local w = { calls = {}, logs = {}, clock = 0, polls = 0, slept = 0 }
+    local rc = { ifdown = opts.ifdown or {}, ifup = opts.ifup or {} }
+    w.deps = {
+        run = function(cmd)
+            table.insert(w.calls, cmd)
+            local verb = cmd:match("^(%S+)")
+            local code = table.remove(rc[verb] or {}, 1) or 0
+            return code == 0 and "" or ("ubus call failed\n"), code
+        end,
+        ifstatus = function()
+            w.polls = w.polls + 1
+            local down = opts.down_after and w.polls >= opts.down_after
+            return { up = not down, pending = false }
+        end,
+        sleep = function(s) w.clock = w.clock + s; w.slept = w.slept + s end,
+        now = function() return w.clock end,
+        log = function(fmt, ...) table.insert(w.logs, string.format(fmt, ...)) end,
+    }
+    return w
+end
+
+local function count(list, prefix)
+    local n = 0
+    for _, v in ipairs(list) do
+        if v:sub(1, #prefix) == prefix then n = n + 1 end
+    end
+    return n
+end
+
+local function logged(w, needle)
+    for _, l in ipairs(w.logs) do
+        if l:find(needle, 1, true) then return true end
+    end
+    return false
+end
+
+print("=== Testing quectel.bearer ===")
+print("")
+
+-- -------------------------------------------------------------------
+print("Test 1: the clean path")
+do
+    local w = world({ down_after = 2 })
+    local ok, what = bearer.reconnect(w.deps, "wwan")
+    test("reconnect succeeds", ok == true and what == nil)
+    test("one ifdown, one ifup", count(w.calls, "ifdown") == 1 and count(w.calls, "ifup") == 1)
+    test("ifdown before ifup", w.calls[1] == "ifdown wwan" and w.calls[2] == "ifup wwan")
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 2: a failing ifdown is retried")
+do
+    local w = world({ ifdown = { 1, 1 }, down_after = 1 })
+    local ok = bearer.reconnect(w.deps, "wwan")
+    test("succeeds on the third ifdown", ok == true)
+    test("three ifdowns", count(w.calls, "ifdown") == 3)
+    test("the failures are logged with their status", logged(w, "ifdown wwan exited 1"))
+    test("waits between attempts", w.slept >= 2 * bearer.RETRY_DELAY)
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 3: ifdown that never works: no ifup, nothing to restore")
+do
+    local w = world({ ifdown = { 1, 1, 1, 1 } })
+    local ok, what = bearer.reconnect(w.deps, "wwan")
+    test("reconnect fails", ok == false)
+    test("reports ifdown", what == "ifdown")
+    test("gives up after ATTEMPTS", count(w.calls, "ifdown") == bearer.ATTEMPTS)
+    test("never runs ifup", count(w.calls, "ifup") == 0)
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 4: a failing ifup is retried")
+do
+    local w = world({ ifup = { 4, 4 }, down_after = 1 })
+    local ok = bearer.reconnect(w.deps, "wwan")
+    test("succeeds on the third ifup", ok == true)
+    test("three ifups", count(w.calls, "ifup") == 3)
+    test("the failures are logged with their status", logged(w, "ifup wwan exited 4"))
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 5: ifup that never works is reported as such")
+do
+    local w = world({ ifup = { 1, 1, 1, 1 }, down_after = 1 })
+    local ok, what = bearer.reconnect(w.deps, "wwan")
+    test("reconnect fails", ok == false)
+    test("reports ifup, so the caller keeps trying", what == "ifup")
+    test("gives up after ATTEMPTS", count(w.calls, "ifup") == bearer.ATTEMPTS)
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 6: a slow teardown still gets its ifup")
+do
+    -- ifdown was accepted, so netifd has already dropped autostart.
+    -- Walking away without an ifup leaves the WAN down for good once
+    -- the teardown completes.
+    local w = world({ down_after = nil })
+    local ok = bearer.reconnect(w.deps, "wwan")
+    test("reconnect still succeeds", ok == true)
+    test("ifup runs anyway", count(w.calls, "ifup") == 1)
+    test("the slow teardown is logged", logged(w, "not down after"))
+    test("waited the whole timeout first", w.clock >= bearer.DOWN_TIMEOUT)
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 7: bearer.up retries ifup alone")
+do
+    local w = world({ ifup = { 1 } })
+    test("up succeeds on the second try", bearer.up(w.deps, "wwan") == true)
+    test("no ifdown", count(w.calls, "ifdown") == 0)
+    test("two ifups", count(w.calls, "ifup") == 2)
+    local w2 = world({ ifup = { 1, 1, 1 } })
+    test("up fails after ATTEMPTS", bearer.up(w2.deps, "wwan") == false)
+end
+
+print("")
+print(string.format("Results: %d passed, %d failed", passed, failed))
+if failed > 0 then os.exit(1) end
