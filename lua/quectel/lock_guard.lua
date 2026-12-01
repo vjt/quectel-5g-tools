@@ -144,13 +144,23 @@ function M.apply_cell_lock(ops, wanted, opts)
     if have and same_cells(have, wanted, opts.key) then
         return "unchanged"
     end
+    local read_back = false
     for _ = 1, attempts do
         ops.write(wanted)
         ops.sleep(pause)
         have = ops.read()
-        if have and same_cells(have, wanted, opts.key) then
-            return "applied"
+        if have then
+            read_back = true
+            if same_cells(have, wanted, opts.key) then
+                return "applied"
+            end
         end
+    end
+    if not read_back then
+        -- A mute port (it is, for a minute or two after a SIM switch):
+        -- the writes may well have landed, so do not claim they did not.
+        return nil, string.format("could not read the lock back after %d attempts "
+                                  .. "(AT port mute); it may or may not be in force", attempts)
     end
     return nil, string.format("not in force after %d attempts", attempts)
 end

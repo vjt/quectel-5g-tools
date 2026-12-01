@@ -90,6 +90,13 @@ end
 function M.plan(supported, current, lte, nr)
     local target = {}
 
+    -- MM loads this list once, while initialising the modem, and a reprobe
+    -- that races the modem (after a SIM switch) can come up without it.
+    if not supported or #supported == 0 then
+        return nil, "ModemManager reports no supported bands (it did not load "
+                    .. "them from the modem; restarting ModemManager reloads them)"
+    end
+
     for _, n in ipairs(numbers(current, "utran-")) do
         table.insert(target, "utran-" .. n)
     end

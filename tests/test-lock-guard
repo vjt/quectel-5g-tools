@@ -213,6 +213,19 @@ test("says how many attempts", err ~= nil and err:find("3", 1, true) ~= nil)
 test("written three times", m.writes == 3)
 print("")
 
+print("Test 13b: a lock that cannot be read back is reported as unknown")
+-- After a SIM switch the AT port is mute for a minute or two. The writes
+-- may well have landed (on 2026-12-01 they had), so "not in force" is a
+-- claim the modem never made: say the read-back failed.
+m = fake_modem({ reads = { "mute" }, write_ok = false })
+res, err = guard.apply_cell_lock(m, CELLS, { key = LTE_KEY, attempts = 3 })
+test("fails", res == nil)
+test("says it could not read the lock back", err ~= nil
+     and err:find("could not read", 1, true) ~= nil)
+test("does not claim the lock is not in force", err ~= nil
+     and err:find("not in force", 1, true) == nil)
+print("")
+
 print("Test 14: clearing compares against an empty lock")
 m = fake_modem({ reads = { CELLS, {} }, write_ok = true })
 res = guard.apply_cell_lock(m, {}, { key = LTE_KEY })

@@ -324,7 +324,7 @@ local function apply_cells(modem, kind, wanted)
     elseif result == "applied" then
         print(string.format("  %s: %s", label, what))
     else
-        log("%s: %s NOT in force: %s", label, what, tostring(err))
+        log("%s: %s not confirmed: %s", label, what, tostring(err))
         return nil
     end
     return true
