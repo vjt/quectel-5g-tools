@@ -112,4 +112,76 @@ function M.should_skip_boot_apply(marker, current)
     return m == norm(current)
 end
 
+local function same_cells(a, b, key)
+    if #a ~= #b then return false end
+    local set = {}
+    for _, c in ipairs(a) do set[key(c)] = true end
+    for _, c in ipairs(b) do
+        if not set[key(c)] then return false end
+    end
+    return true
+end
+
+--- Make a cell lock match `wanted`, confirming it by reading it back.
+--
+-- The reply to AT+QNWLOCK is not proof either way. On jeeves-r15's first
+-- boot the command went out while ModemManager was cycling the modem
+-- after a band change: the modem applied the lock, but answered after
+-- the 2s timeout, and the next read took those late replies for its own.
+-- So what decides is the lock read back, and a write that is not
+-- confirmed is retried.
+-- @param ops table: read() -> list of cells or nil (port mute),
+--   write(cells) -> ignored, sleep(seconds)
+-- @param wanted list of cells; empty clears the lock
+-- @param opts table: key(cell) -> string (required), attempts (3),
+--   pause seconds after each write (5)
+-- @return "unchanged" | "applied", or nil + error
+function M.apply_cell_lock(ops, wanted, opts)
+    local attempts = opts.attempts or 3
+    local pause = opts.pause or 5
+
+    local have = ops.read()
+    if have and same_cells(have, wanted, opts.key) then
+        return "unchanged"
+    end
+    for _ = 1, attempts do
+        ops.write(wanted)
+        ops.sleep(pause)
+        have = ops.read()
+        if have and same_cells(have, wanted, opts.key) then
+            return "applied"
+        end
+    end
+    return nil, string.format("not in force after %d attempts", attempts)
+end
+
+--- After a band change, wait for the modem's reconnect to run its course.
+--
+-- A band change makes the modem re-register; the bearer drops, and
+-- netifd's modemmanager proto disables and re-enables the modem. AT
+-- commands sent meanwhile get late or no replies. Wait for the drop, then
+-- for "connected" again. No drop within drop_polls means there is none.
+-- @param get_state function() -> ModemManager state string (or nil)
+-- @param sleep function(seconds)
+-- @param opts table: drop_polls (10), return_polls (90), step seconds (1)
+-- @return true + "no drop" | "reconnected", or false + reason
+function M.wait_reconnect(get_state, sleep, opts)
+    opts = opts or {}
+    local step = opts.step or 1
+    local dropped = false
+    for _ = 1, opts.drop_polls or 10 do
+        if get_state() ~= "connected" then
+            dropped = true
+            break
+        end
+        sleep(step)
+    end
+    if not dropped then return true, "no drop" end
+    for _ = 1, opts.return_polls or 90 do
+        if get_state() == "connected" then return true, "reconnected" end
+        sleep(step)
+    end
+    return false, "not connected again after the band change"
+end
+
 return M

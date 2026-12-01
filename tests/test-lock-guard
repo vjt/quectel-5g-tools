@@ -156,5 +156,97 @@ test("whitespace-insensitive",
      guard.should_skip_boot_apply("  275,34   1350,999 ", "275,34 1350,999") == true)
 print("")
 
+-- ---------------------------------------------------------------------
+-- jeeves-r15, first boot: 5g-lock changed the bands through ModemManager,
+-- which made the modem re-register; netifd then disabled and re-enabled
+-- it. The AT+QNWLOCK sent in that second got its answer after the 2s
+-- timeout: reported "failed", while the modem applied it, and the status
+-- read right after took the delayed replies for its own and said "none".
+-- A cell lock is now confirmed by reading it back, and retried.
+local LTE_KEY = function(c) return c.earfcn .. "," .. c.pci end
+local CELLS = { { earfcn = 275, pci = 34 }, { earfcn = 1350, pci = 157 } }
+
+local function fake_modem(script)
+    -- script.reads: successive return values of read(); the last repeats
+    local f = { writes = 0, sleeps = 0, n = 0 }
+    f.read = function()
+        f.n = f.n + 1
+        local r = script.reads[math.min(f.n, #script.reads)]
+        if r == "mute" then return nil end
+        return r
+    end
+    f.write = function(cells)
+        f.writes = f.writes + 1
+        f.written = cells
+        return script.write_ok
+    end
+    f.sleep = function() f.sleeps = f.sleeps + 1 end
+    return f
+end
+
+print("Test 10: a cell lock already in force is not sent again")
+local m = fake_modem({ reads = { CELLS } })
+local res, err = guard.apply_cell_lock(m, CELLS, { key = LTE_KEY })
+test("reports unchanged", res == "unchanged")
+test("nothing written", m.writes == 0)
+print("")
+
+print("Test 11: a lock whose reply was lost counts once it reads back")
+m = fake_modem({ reads = { {}, CELLS }, write_ok = false })
+res, err = guard.apply_cell_lock(m, CELLS, { key = LTE_KEY })
+test("reports applied", res == "applied")
+test("written once", m.writes == 1)
+print("")
+
+print("Test 12: a mute port is retried, then the lock reads back")
+m = fake_modem({ reads = { "mute", "mute", "mute", CELLS }, write_ok = false })
+res, err = guard.apply_cell_lock(m, CELLS, { key = LTE_KEY, attempts = 3 })
+test("reports applied", res == "applied")
+test("written three times", m.writes == 3)
+print("")
+
+print("Test 13: a lock that never reads back fails, naming the attempts")
+m = fake_modem({ reads = { {} }, write_ok = true })
+res, err = guard.apply_cell_lock(m, CELLS, { key = LTE_KEY, attempts = 3 })
+test("fails", res == nil)
+test("says how many attempts", err ~= nil and err:find("3", 1, true) ~= nil)
+test("written three times", m.writes == 3)
+print("")
+
+print("Test 14: clearing compares against an empty lock")
+m = fake_modem({ reads = { CELLS, {} }, write_ok = true })
+res = guard.apply_cell_lock(m, {}, { key = LTE_KEY })
+test("cleared", res == "applied" and m.written and #m.written == 0)
+print("")
+
+-- ---------------------------------------------------------------------
+local function states(list)
+    local i = 0
+    return function()
+        i = i + 1
+        return list[math.min(i, #list)]
+    end
+end
+local nosleep = function() end
+
+print("Test 15: wait_reconnect waits for the drop and the return")
+local ok, why = guard.wait_reconnect(states({ "connected", "registered",
+    "disabling", "disabled", "enabling", "registered", "connecting",
+    "connected" }), nosleep, { drop_polls = 5, return_polls = 20 })
+test("reconnected", ok == true and why == "reconnected")
+print("")
+
+print("Test 16: wait_reconnect returns when no drop comes")
+ok, why = guard.wait_reconnect(states({ "connected" }), nosleep,
+    { drop_polls = 5, return_polls = 20 })
+test("no drop", ok == true and why == "no drop")
+print("")
+
+print("Test 17: wait_reconnect gives up when the modem does not come back")
+ok, why = guard.wait_reconnect(states({ "connected", "registered",
+    "searching" }), nosleep, { drop_polls = 5, return_polls = 20 })
+test("gave up", ok == false and why ~= nil)
+print("")
+
 print(string.format("Results: %d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end
