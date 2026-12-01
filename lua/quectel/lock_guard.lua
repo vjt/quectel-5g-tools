@@ -128,41 +128,53 @@ end
 -- boot the command went out while ModemManager was cycling the modem
 -- after a band change: the modem applied the lock, but answered after
 -- the 2s timeout, and the next read took those late replies for its own.
--- So what decides is the lock read back, and a write that is not
--- confirmed is retried.
+-- So what decides is the lock read back, and a write that reads back
+-- wrong is retried.
+--
+-- The write itself makes the modem reselect, and a searching modem's AT
+-- port is mute, for up to a couple of minutes. So after a write the port
+-- is waited for (up to read_wait), never written into again while mute:
+-- every write restarts the search. On 2026-12-01, after a SIM switch,
+-- three writes into a mute port meant three reselections, and the lock
+-- had been in force since the first.
 -- @param ops table: read() -> list of cells or nil (port mute),
---   write(cells) -> ignored, sleep(seconds)
+--   write(cells) -> ignored, sleep(seconds); ops.sleep is also where a
+--   caller releases the port between reads
 -- @param wanted list of cells; empty clears the lock
 -- @param opts table: key(cell) -> string (required), attempts (3),
---   pause seconds after each write (5)
--- @return "unchanged" | "applied", or nil + error
+--   pause seconds between reads (5), read_wait seconds to wait for the
+--   port after a write (120)
+-- @return "unchanged" | "applied", or nil + error + state: "unknown"
+--   (the port never answered: the lock may well be in force) or
+--   "refused" (it answered, with another lock, after every attempt)
 function M.apply_cell_lock(ops, wanted, opts)
     local attempts = opts.attempts or 3
     local pause = opts.pause or 5
+    local read_wait = opts.read_wait or 120
 
     local have = ops.read()
     if have and same_cells(have, wanted, opts.key) then
         return "unchanged"
     end
-    local read_back = false
     for _ = 1, attempts do
         ops.write(wanted)
-        ops.sleep(pause)
-        have = ops.read()
-        if have then
-            read_back = true
-            if same_cells(have, wanted, opts.key) then
-                return "applied"
-            end
+        have = nil
+        local waited = 0
+        while not have and waited < read_wait do
+            ops.sleep(pause)
+            waited = waited + pause
+            have = ops.read()
+        end
+        if not have then
+            return nil, string.format("could not read the lock back: AT port mute for "
+                                      .. "%ds after writing it; it may or may not be in force",
+                                      read_wait), "unknown"
+        end
+        if same_cells(have, wanted, opts.key) then
+            return "applied"
         end
     end
-    if not read_back then
-        -- A mute port (it is, for a minute or two after a SIM switch):
-        -- the writes may well have landed, so do not claim they did not.
-        return nil, string.format("could not read the lock back after %d attempts "
-                                  .. "(AT port mute); it may or may not be in force", attempts)
-    end
-    return nil, string.format("not in force after %d attempts", attempts)
+    return nil, string.format("not in force after %d attempts", attempts), "refused"
 end
 
 --- After a band change, wait for the modem's reconnect to run its course.

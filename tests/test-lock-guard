@@ -198,11 +198,15 @@ test("reports applied", res == "applied")
 test("written once", m.writes == 1)
 print("")
 
-print("Test 12: a mute port is retried, then the lock reads back")
+print("Test 12: a port muted by the reselection is waited for, not written again")
+-- Writing the lock makes the modem reselect, and a searching modem's AT
+-- port is mute for up to a couple of minutes. Every write restarts the
+-- search: on 2026-12-01 three writes into a mute port meant three
+-- reselections, and the lock was in force after the first.
 m = fake_modem({ reads = { "mute", "mute", "mute", CELLS }, write_ok = false })
 res, err = guard.apply_cell_lock(m, CELLS, { key = LTE_KEY, attempts = 3 })
 test("reports applied", res == "applied")
-test("written three times", m.writes == 3)
+test("written once", m.writes == 1)
 print("")
 
 print("Test 13: a lock that never reads back fails, naming the attempts")
@@ -211,6 +215,9 @@ res, err = guard.apply_cell_lock(m, CELLS, { key = LTE_KEY, attempts = 3 })
 test("fails", res == nil)
 test("says how many attempts", err ~= nil and err:find("3", 1, true) ~= nil)
 test("written three times", m.writes == 3)
+local _, _, state = guard.apply_cell_lock(fake_modem({ reads = { {} } }), CELLS,
+                                          { key = LTE_KEY, attempts = 3 })
+test("state: refused", state == "refused")
 print("")
 
 print("Test 13b: a lock that cannot be read back is reported as unknown")
@@ -218,12 +225,15 @@ print("Test 13b: a lock that cannot be read back is reported as unknown")
 -- may well have landed (on 2026-12-01 they had), so "not in force" is a
 -- claim the modem never made: say the read-back failed.
 m = fake_modem({ reads = { "mute" }, write_ok = false })
-res, err = guard.apply_cell_lock(m, CELLS, { key = LTE_KEY, attempts = 3 })
+res, err, state = guard.apply_cell_lock(m, CELLS, { key = LTE_KEY, attempts = 3 })
 test("fails", res == nil)
 test("says it could not read the lock back", err ~= nil
      and err:find("could not read", 1, true) ~= nil)
 test("does not claim the lock is not in force", err ~= nil
      and err:find("not in force", 1, true) == nil)
+test("state: unknown, so the caller still guards it", state == "unknown")
+test("written once, never into the mute port again", m.writes == 1)
+test("waited read_wait for the port (120s in 5s pauses)", m.sleeps == 24)
 print("")
 
 print("Test 14: clearing compares against an empty lock")

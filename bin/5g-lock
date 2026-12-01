@@ -297,14 +297,15 @@ end
 --- decides, not the reply to the command (see guard.apply_cell_lock), and
 --- a lock already in force is left alone: re-sending it makes the modem
 --- reselect, and this runs again whenever the quectel config is reloaded.
--- @return true, or nil after reporting on stderr
+-- @return true; or nil after reporting, plus true when the lock may still
+--   be in force (written, but the AT port never answered to confirm it)
 local function apply_cells(modem, kind, wanted)
     local lock_type = kind == "4g" and "common/4g" or "common/5g"
     local label = kind == "4g" and "LTE cell lock" or "5G NR cell lock"
     local fmt = kind == "4g" and format_lte_cells or format_nr_cells
     wanted = wanted or {}
 
-    local result, err = guard.apply_cell_lock({
+    local result, err, state = guard.apply_cell_lock({
         read = function()
             local lock = modem:get_cell_lock(lock_type)
             if not lock then return nil end
@@ -315,7 +316,13 @@ local function apply_cells(modem, kind, wanted)
             if kind == "4g" then return modem:set_cell_lock_4g(cells) end
             return modem:set_cell_lock_5g(cells)
         end,
-        sleep = utils.sleep,
+        -- Waiting out a reselection can take minutes, well past the hold
+        -- this declares on the port: let go of it between reads (the
+        -- next read reopens it), or other tools take it back mid-use.
+        sleep = function(s)
+            modem:close()
+            utils.sleep(s)
+        end,
     }, wanted, { key = kind == "4g" and lte_key or nr_key })
 
     local what = #wanted > 0 and fmt(wanted) or "none"
@@ -325,7 +332,7 @@ local function apply_cells(modem, kind, wanted)
         print(string.format("  %s: %s", label, what))
     else
         log("%s: %s not confirmed: %s", label, what, tostring(err))
-        return nil
+        return nil, state == "unknown"
     end
     return true
 end
@@ -512,7 +519,7 @@ if action == "apply" then
     end
 
     local modem = open_at()
-    local lte_ok = apply_cells(modem, "4g", config.lte_cells)
+    local lte_ok, lte_maybe = apply_cells(modem, "4g", config.lte_cells)
     failed = not lte_ok or failed
     failed = not apply_cells(modem, "5g", config.nr5g_cells) or failed
 
@@ -523,9 +530,13 @@ if action == "apply" then
     -- clear, so it has to be able to clear itself. Bands alone are not
     -- rolled back: check_config already refused bands that leave a
     -- locked cell out, and with no cell lock there is nothing to undo.
+    -- A lock written into a mute port could not be confirmed, but it is
+    -- most likely in force: guard it all the same. Unguarded is the one
+    -- outcome a boot-time lock must not have.
     -- Release the port for the wait: the rollback reopens it if needed.
     modem:close()
-    if verify and lte_ok and config.lte_cells and #config.lte_cells > 0 then
+    if verify and (lte_ok or lte_maybe)
+            and config.lte_cells and #config.lte_cells > 0 then
         local verify_seconds = quectel_uci.get_number(
             "quectel", "modem", "lock_verify_seconds", 120)
         local iface = quectel_uci.get_string(
