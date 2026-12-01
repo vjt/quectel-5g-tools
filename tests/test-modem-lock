@@ -179,6 +179,69 @@ test("acquires after release", lock.acquire({ path = PATH, wait_ms = 100 }) == t
 print("")
 
 -- -------------------------------------------------------------------
+-- The hold ceiling used to be the WAITER's own max_hold_seconds, so a
+-- holder that legitimately needs the port for minutes could not say so:
+-- luci-app-modemctl's AT+QSCAN takes 1-3 minutes and declared 270s, yet
+-- the prometheus collector (15s ceiling, scraping every 10s) reclaimed
+-- the lock 15s into the scan and wrote its own AT commands into it.
+-- The holder declares its ceiling in the lockfile; waiters honour it.
+print("Test 12: the lockfile records the hold the holder declared")
+reset()
+lock.acquire({ path = PATH, max_hold_seconds = 270 })
+info = lock.read(PATH)
+test("records the declared hold", info ~= nil and info.max_hold == 270)
+reset()
+lock.acquire({ path = PATH })
+info = lock.read(PATH)
+test("records the default hold when none is given",
+     info ~= nil and info.max_hold == lock.DEFAULT_MAX_HOLD_SECONDS)
+print("")
+
+-- -------------------------------------------------------------------
+print("Test 13: a waiter honours the holder's longer declared hold")
+reset()
+lock.acquire({ path = PATH, max_hold_seconds = 270 })
+lock.getpid = function() return 9999 end
+fake_time = 1000 + 16                          -- past the waiter's own 15s
+ok = lock.acquire({ path = PATH, wait_ms = 200, max_hold_seconds = 15 })
+test("acquire refused", ok == nil)
+test("owner unchanged", lock.read(PATH).pid == 4242)
+fake_time = 1000 + 271                         -- past the declared 270s
+ok = lock.acquire({ path = PATH, wait_ms = 200, max_hold_seconds = 15 })
+test("reclaimed once the declared hold expires", ok == true)
+test("ownership transferred", lock.read(PATH).pid == 9999)
+print("")
+
+-- -------------------------------------------------------------------
+-- A declared hold must not bring back the twenty-day outage: a hung
+-- holder that declared an absurd ceiling still loses the port.
+print("Test 14: a declared hold is capped")
+reset()
+test("the cap is defined", type(lock.MAX_DECLARED_HOLD_SECONDS) == "number")
+local cap = lock.MAX_DECLARED_HOLD_SECONDS or 300
+lock.acquire({ path = PATH, max_hold_seconds = 86400 })
+lock.getpid = function() return 9999 end
+fake_time = 1000 + cap - 1
+test("held up to the cap",
+     lock.acquire({ path = PATH, wait_ms = 200 }) == nil)
+fake_time = 1000 + cap + 1
+test("reclaimed past the cap",
+     lock.acquire({ path = PATH, wait_ms = 200 }) == true)
+print("")
+
+-- -------------------------------------------------------------------
+-- The previous format had no declared hold. Such a file is only left
+-- by an older process across a package upgrade, which restarts the
+-- daemons anyway: it is reclaimed like any unparseable lockfile.
+print("Test 15: a lockfile without a declared hold reads as no owner")
+reset()
+f = io.open(PATH, "w")
+f:write("4242 1000.000\n")
+f:close()
+test("two-field lockfile reads as no owner", lock.read(PATH) == nil)
+print("")
+
+-- -------------------------------------------------------------------
 -- The defaults have to work against the real luaposix, whose getpid()
 -- returns a bare number on the router's build and a table of process
 -- ids on newer releases (the one CI installs). Every test above stubs

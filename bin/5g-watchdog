@@ -104,11 +104,13 @@ local AT_TIMEOUT = 5         -- seconds, AT response timeout
 -- published zeroes on probe failure, so the dashboards showed "NR
 -- detached" for twenty days while the modem was attached the whole time.
 --
--- The wait is now deliberately longer than quectel.lock's hold ceiling.
--- No holder may keep the port beyond that ceiling, so a waiter prepared
--- to outlast it is guaranteed to get in: at worst it waits for the
--- ceiling to expire and reclaims. Keep this above
--- lock_max_hold_seconds or the guarantee is gone.
+-- The wait is now deliberately longer than the hold every quectel tool
+-- declares (lock_max_hold_seconds). No holder may keep the port beyond
+-- its declared hold, so a waiter prepared to outlast it is guaranteed to
+-- get in: at worst it waits for the hold to expire and reclaims. Keep
+-- this above lock_max_hold_seconds or the guarantee is gone. The one
+-- holder that declares longer, luci-app-modemctl's cell scan (up to
+-- ~270s), stops this daemon for the duration.
 local AT_LOCK_MAX_HOLD_SECONDS =
     quectel_uci.get_number("quectel", "modem", "lock_max_hold_seconds", 15)
 local AT_LOCK_WAIT_MS = (AT_LOCK_MAX_HOLD_SECONDS + 5) * 1000

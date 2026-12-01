@@ -14,7 +14,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=quectel-5g-tools
-PKG_VERSION:=1.10.2
+PKG_VERSION:=1.10.3
 PKG_RELEASE:=1
 
 PKG_LICENSE:=MIT
@@ -115,6 +115,21 @@ endef
 
 define Package/quectel-5g-tools/conffiles
 /etc/config/quectel
+endef
+
+# On a live upgrade the init scripts only get `start`, which procd ignores
+# for an unchanged running instance: the daemons would keep the old Lua
+# loaded until the next reboot. Every holder of the modem lock has to
+# speak the same lockfile format (it gained the declared hold in 1.10.3),
+# so restart whichever of them is running. Image builds skip this.
+define Package/quectel-5g-tools/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+for s in 5g-led-bars 5g-watchdog prometheus-node-exporter-lua; do
+	[ -x /etc/init.d/$$s ] && /etc/init.d/$$s running >/dev/null 2>&1 && \
+		/etc/init.d/$$s restart
+done
+exit 0
 endef
 
 $(eval $(call BuildPackage,quectel-5g-tools))

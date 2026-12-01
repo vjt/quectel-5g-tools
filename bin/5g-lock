@@ -215,8 +215,10 @@ end
 -- Deliberately patient, unlike the pollers: this is a one-shot action a
 -- person (or the boot-time init script) asked for, and failing it
 -- because 5g-led-bars happened to be mid-poll is useless behaviour. The
--- wait is longer than quectel.lock's hold ceiling, so no holder can
--- keep us out — at worst we wait for the ceiling to expire and reclaim.
+-- wait is longer than the hold the quectel tools declare, so none of
+-- them can keep us out — at worst we wait for the hold to expire and
+-- reclaim. A cell scan from luci-app-modemctl declares minutes: during
+-- one, this fails with "locked by another process", which is the truth.
 -- Contention is heaviest precisely when the init script runs, with
 -- every daemon starting at once.
 local lock_ceiling = quectel_uci.get_number(

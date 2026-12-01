@@ -124,8 +124,10 @@ end
 --   with the other quectel-5g-tools consumers (default 5). Pass 0 to
 --   force every query onto the wire — right for one-shot diagnostics
 --   where a stale-by-seconds answer would mislead.
--- @param lock_max_hold_seconds Optional ceiling on how long *any* holder
---   may keep the port before a waiter reclaims it. See quectel.lock.
+-- @param lock_max_hold_seconds Optional hold this instance declares when
+--   it takes the lock: past it, a waiter may reclaim the port. Pass more
+--   than the default only for a command that really runs that long (a
+--   network scan). See quectel.lock.
 -- @return Modem instance
 function M.new(device, timeout, lock_wait_ms, cache_ttl, lock_max_hold_seconds)
     local self = setmetatable({}, M)
