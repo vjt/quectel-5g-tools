@@ -1,0 +1,137 @@
+#!/usr/bin/env lua
+-- Band lists become boot-applied in 1.11.0.
+--
+-- Up to 1.10.x, 5g-cell-lock ran `5g-lock --apply` at boot only when an
+-- LTE cell lock was configured. Band lists without one were never applied
+-- at boot, and the default config shipped Italian ones (LTE 1/3/7/20,
+-- n78), which sat inert in every image. From 1.11.0 a band list alone is
+-- enough to apply it at boot, so those inert lists would suddenly lock
+-- modems anywhere else onto Italian bands: no service.
+--
+-- The uci-defaults script carries the old meaning over: band lists that
+-- were already applied at boot (an LTE cell lock is configured) stay;
+-- band lists that never were are removed, and logged. The modem keeps
+-- whatever bands it has (they live in its NVM).
+
+package.path = "lua/?.lua;lua/?/init.lua;/usr/lib/lua/?.lua;/usr/lib/lua/?/init.lua;" .. package.path
+
+local passed = 0
+local failed = 0
+
+local function test(name, condition)
+    if condition then
+        print(string.format("  [OK] %s", name))
+        passed = passed + 1
+    else
+        print(string.format("  [FAIL] %s", name))
+        failed = failed + 1
+    end
+end
+
+local function read_file(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local s = f:read("*a")
+    f:close()
+    return s
+end
+
+local function write_file(path, s)
+    local f = assert(io.open(path, "w"))
+    f:write(s)
+    f:close()
+end
+
+print("=== Testing the band-list migration ===")
+print("")
+
+-- The script runs against a fake `uci` and `logger` on PATH. State: one
+-- file per option under $FAKE_UCI, holding the value the way `uci get`
+-- prints a list (space separated).
+local SCRIPT = "etc/uci-defaults/96-quectel-band-lists-at-boot"
+
+local tmp = os.tmpname()
+os.remove(tmp)
+local bin = tmp .. "/bin"
+local state = tmp .. "/state"
+os.execute(string.format("mkdir -p '%s' '%s'", bin, state))
+
+write_file(bin .. "/uci", [[#!/bin/sh
+[ "$1" = "-q" ] && shift
+case "$1" in
+    get) [ -f "$FAKE_UCI/$2" ] && cat "$FAKE_UCI/$2" || exit 1 ;;
+    delete) rm -f "$FAKE_UCI/$2"; echo "delete $2" >> "$FAKE_UCI/calls" ;;
+    commit) echo "commit $2" >> "$FAKE_UCI/calls" ;;
+    *) echo "fake uci: unexpected $*" >&2; exit 2 ;;
+esac
+]])
+write_file(bin .. "/logger", [[#!/bin/sh
+echo "$*" >> "$FAKE_UCI/syslog"
+]])
+os.execute(string.format("chmod +x '%s/uci' '%s/logger'", bin, bin))
+
+local function run_script()
+    local rc = os.execute(string.format(
+        "FAKE_UCI='%s' PATH='%s':\"$PATH\" sh %s >/dev/null 2>&1",
+        state, bin, SCRIPT))
+    return rc == 0 or rc == true
+end
+
+local function reset_state()
+    os.execute(string.format("rm -f '%s'/*", state))
+end
+
+local function with_band_lists()
+    write_file(state .. "/quectel.modem.lte_bands", "1 3 7 20\n")
+    write_file(state .. "/quectel.modem.nr5g_bands", "78\n")
+end
+
+-- -------------------------------------------------------------------
+print("Test 1: band lists without a cell lock were inert: removed, logged")
+reset_state()
+with_band_lists()
+test("script exits 0", run_script())
+test("lte_bands removed", read_file(state .. "/quectel.modem.lte_bands") == nil)
+test("nr5g_bands removed", read_file(state .. "/quectel.modem.nr5g_bands") == nil)
+local calls = read_file(state .. "/calls") or ""
+test("committed once", select(2, calls:gsub("commit quectel", "")) == 1)
+local syslog = read_file(state .. "/syslog") or ""
+test("logs the LTE bands it removed", syslog:find("1 3 7 20", 1, true) ~= nil)
+test("logs the NR bands it removed", syslog:find("(78)", 1, true) ~= nil)
+print("")
+
+-- -------------------------------------------------------------------
+print("Test 2: band lists with an LTE cell lock were applied at boot: kept")
+reset_state()
+with_band_lists()
+write_file(state .. "/quectel.modem.lte_cells", "275,34 1350,157\n")
+test("script exits 0", run_script())
+test("lte_bands kept", read_file(state .. "/quectel.modem.lte_bands") ~= nil)
+test("nr5g_bands kept", read_file(state .. "/quectel.modem.nr5g_bands") ~= nil)
+test("no uci writes", read_file(state .. "/calls") == nil)
+test("nothing logged", read_file(state .. "/syslog") == nil)
+print("")
+
+-- -------------------------------------------------------------------
+-- Only an LTE cell lock opened the old boot path: an NR one alone did not.
+print("Test 3: an NR cell lock alone did not apply bands at boot: removed")
+reset_state()
+with_band_lists()
+write_file(state .. "/quectel.modem.nr5g_cells", "920,648768,15,78\n")
+test("script exits 0", run_script())
+test("lte_bands removed", read_file(state .. "/quectel.modem.lte_bands") == nil)
+test("nr5g_cells kept", read_file(state .. "/quectel.modem.nr5g_cells") ~= nil)
+print("")
+
+-- -------------------------------------------------------------------
+print("Test 4: no band lists: left alone")
+reset_state()
+test("script exits 0", run_script())
+test("no uci writes", read_file(state .. "/calls") == nil)
+test("nothing logged", read_file(state .. "/syslog") == nil)
+print("")
+
+os.execute(string.format("rm -rf '%s'", tmp))
+
+print(string.format("Results: %d passed, %d failed", passed, failed))
+if failed > 0 then os.exit(1) end

@@ -1,0 +1,113 @@
+#!/usr/bin/env lua
+-- Tests for quectel.bands: band locks through ModemManager.
+--
+-- 5g-lock used to set bands with AT+QNWPREFCFG while luci-app-modemctl
+-- set them through ModemManager: two writers of one modem setting, and
+-- the last one won. Bands now always go through mmcli, from the lists in
+-- /etc/config/quectel, and 5g-lock refuses a band list that would leave
+-- a locked cell outside it, which strands the radio.
+
+package.path = "lua/?.lua;lua/?/init.lua;/usr/lib/lua/?.lua;/usr/lib/lua/?/init.lua;" .. package.path
+
+local bands = require("quectel.bands")
+
+local passed = 0
+local failed = 0
+
+local function test(name, condition)
+    if condition then
+        print(string.format("  [OK] %s", name))
+        passed = passed + 1
+    else
+        print(string.format("  [FAIL] %s", name))
+        failed = failed + 1
+    end
+end
+
+local function join(t) return t and table.concat(t, "|") or "nil" end
+
+-- What an RM520N reports, trimmed.
+local SUPPORTED = {
+    "utran-1", "utran-8",
+    "eutran-1", "eutran-3", "eutran-7", "eutran-20", "eutran-28",
+    "ngran-1", "ngran-28", "ngran-78",
+}
+
+print("=== Testing quectel.bands ===")
+print("")
+
+-- -------------------------------------------------------------------
+print("Test 1: parse_list")
+local l, err = bands.parse_list("1,3:7 20")
+test("separators , : and space", join(l) == "1|3|7|20")
+l = bands.parse_list("all")
+test("'all' means every band", l == bands.ALL)
+l, err = bands.parse_list("")
+test("empty is refused", l == nil and err ~= nil)
+l, err = bands.parse_list("1,x")
+test("garbage is refused", l == nil and err ~= nil and err:find("x", 1, true) ~= nil)
+l = bands.parse_list("3,1,3")
+test("sorted, duplicates dropped", join(l) == "1|3")
+print("")
+
+-- -------------------------------------------------------------------
+print("Test 2: plan builds the full list mmcli needs")
+local current = { "utran-1", "eutran-1", "eutran-3", "ngran-78" }
+local target
+target, err = bands.plan(SUPPORTED, current, { 1, 3 }, { 78 })
+test("LTE and NR from the lists, 3G kept as it is",
+     join(target) == "utran-1|eutran-1|eutran-3|ngran-78")
+target = bands.plan(SUPPORTED, current, nil, { 78 })
+test("no LTE list = every supported LTE band",
+     join(target) == "utran-1|eutran-1|eutran-3|eutran-7|eutran-20|eutran-28|ngran-78")
+target = bands.plan(SUPPORTED, current, { 20 }, nil)
+test("no NR list = every supported NR band",
+     join(target) == "utran-1|eutran-20|ngran-1|ngran-28|ngran-78")
+target, err = bands.plan(SUPPORTED, current, { 5 }, nil)
+test("an unsupported band is refused", target == nil and err ~= nil
+     and err:find("B5", 1, true) ~= nil)
+target, err = bands.plan(SUPPORTED, current, nil, { 41 })
+test("an unsupported NR band is refused", target == nil and err ~= nil
+     and err:find("n41", 1, true) ~= nil)
+print("")
+
+-- -------------------------------------------------------------------
+-- MM reports NR as the union of SA and NSA. Applying only when the set
+-- differs keeps a boot (or a reload) from rewriting the modem's NVM and
+-- re-registering for nothing.
+print("Test 3: same compares as sets")
+test("order does not matter",
+     bands.same({ "eutran-3", "eutran-1" }, { "eutran-1", "eutran-3" }))
+test("a missing band differs",
+     not bands.same({ "eutran-1" }, { "eutran-1", "eutran-3" }))
+test("an extra band differs",
+     not bands.same({ "eutran-1", "ngran-78" }, { "eutran-1" }))
+print("")
+
+-- -------------------------------------------------------------------
+print("Test 4: check_cells refuses a band list that leaves out a locked cell")
+local lte_cells = { { earfcn = 275, pci = 34 }, { earfcn = 1350, pci = 157 } } -- B1, B3
+local nr_cells = { { pci = 920, arfcn = 648768, scs = 15, band = 78 } }
+local ok
+ok = bands.check_cells({ 1, 3, 7 }, { 78 }, lte_cells, nr_cells)
+test("cells inside the lists pass", ok == true)
+ok, err = bands.check_cells({ 1, 7 }, nil, lte_cells, nil)
+test("B3 cell outside the LTE list is refused", ok == nil and err ~= nil
+     and err:find("1350", 1, true) ~= nil and err:find("B3", 1, true) ~= nil)
+ok, err = bands.check_cells(nil, { 28 }, nil, nr_cells)
+test("n78 cell outside the NR list is refused", ok == nil and err ~= nil
+     and err:find("n78", 1, true) ~= nil)
+ok = bands.check_cells(nil, nil, lte_cells, nr_cells)
+test("no lists = every band, always passes", ok == true)
+ok, err = bands.check_cells({ 1 }, nil, { { earfcn = 70000, pci = 1 } }, nil)
+test("a cell whose band cannot be told is refused", ok == nil and err ~= nil
+     and err:find("70000", 1, true) ~= nil)
+print("")
+
+-- -------------------------------------------------------------------
+print("Test 5: mm_arg")
+test("joined with |", bands.mm_arg({ "eutran-1", "ngran-78" }) == "eutran-1|ngran-78")
+print("")
+
+print(string.format("Results: %d passed, %d failed", passed, failed))
+if failed > 0 then os.exit(1) end

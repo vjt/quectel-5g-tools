@@ -15,7 +15,7 @@ The goal is to extract signal information from the modem to aid accurate pointin
 - `bin/5g-info` - CLI tool for displaying modem info (table/JSON output)
 - `bin/5g-monitor` - ncurses TUI with color-coded signals and beep feedback
 - `bin/at` - Simple AT command wrapper (installed as `quectel-at`)
-- `bin/5g-lock` - Band and cell locking utility (declarative: `--apply` makes modem match UCI config exactly)
+- `bin/5g-lock` - Band and cell locking utility (declarative: `--apply` makes modem match UCI config exactly). Bands go through mmcli (ModemManager is the only band writer, LuCI included), cells through AT+QNWLOCK
 - `bin/5g-led-bars` - procd daemon mapping NR/LTE RSRP to GL-X3000 panel LEDs
 - `bin/5g-watchdog` - procd daemon detecting NSA NR SCG drops via mmcli; recovers with `mmcli --disable`/`--enable`, falls back to `--set-allowed-modes` toggle
 
@@ -45,11 +45,9 @@ config modem 'modem'
     option timeout '2'
     option refresh_interval '5'
     option beeps_enabled '1'
-    list lte_bands '1'
-    list lte_bands '3'
-    list lte_bands '7'
-    list lte_bands '20'
-    list nr5g_bands '78'
+    # Band locks, set with `5g-lock --lte-bands=` / `--nr-bands=`
+    # list lte_bands '1'
+    # list nr5g_bands '78'
     # Cell locks (earfcn,pci for LTE; pci,arfcn,scs,band for 5G)
     # list lte_cells '275,280'
     # list nr5g_cells '920,648768,15,78'

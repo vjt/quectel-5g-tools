@@ -161,16 +161,21 @@ Press Ctrl+C to quit.
 
 ### Band and cell locking
 
-Configure bands in UCI:
+Set band locks with `5g-lock`; it applies them through ModemManager and
+stores them in UCI:
 
 ```bash
-uci add_list quectel.modem.lte_bands='1'
-uci add_list quectel.modem.lte_bands='3'
-uci add_list quectel.modem.nr5g_bands='78'
-uci commit quectel
+5g-lock --lte-bands=1,3,7,20 --nr-bands=78
+5g-lock --lte-bands=all                    # no LTE restriction
 ```
 
-Configure cell locks (optional, does not persist across reboots):
+ModemManager takes one NR list for both SA and NSA; 3G bands are left
+as they are. A band list that leaves a locked cell outside it is
+refused: drop the cell from the lock first. luci-app-modemctl's
+Bands page goes through the same command when quectel-5g-tools is
+installed.
+
+Configure cell locks (optional):
 
 ```bash
 uci add_list quectel.modem.lte_cells='275,280'       # earfcn,pci
@@ -181,13 +186,22 @@ uci commit quectel
 Then apply:
 
 ```bash
-5g-lock                    # Show current lock status
+5g-lock                    # Show the configured locks and the modem's
 5g-lock --apply            # Apply bands and cell locks from UCI config
-5g-lock --reset            # Clear all band and cell locks
+5g-lock --reset            # Every band, no cell lock (UCI untouched)
 5g-lock --wait=30 --apply  # Wait 30s then apply (for boot scripts)
 ```
 
-The `--apply` command is declarative: it makes the modem match the UCI config exactly. Bands or cell locks removed from the config will be cleared on the modem. Band locks persist across reboots; cell locks do not.
+The `--apply` command is declarative: it makes the modem match the UCI
+config exactly, and leaves alone what already matches. It exits non-zero
+if anything failed. The modem forgets cell locks at reboot;
+`5g-cell-lock` re-applies bands and cells at boot, with `--verify`.
+
+Up to 1.10.x bands were set over AT and applied at boot only with an
+LTE cell lock configured; band lists without one sat unused (the default
+config shipped LTE 1/3/7/20 and n78). From 1.11.0 band lists are always
+applied at boot, so on upgrade lists that never were are removed from
+the config and logged. The modem keeps its current bands.
 
 ### AT commands
 
@@ -369,12 +383,10 @@ config modem 'modem'
     option timeout '2'
     option refresh_interval '5'
     option beeps_enabled '1'
-    list lte_bands '1'
-    list lte_bands '3'
-    list lte_bands '7'
-    list lte_bands '20'
-    list nr5g_bands '78'
-    # Cell locks (optional, do not persist across reboots)
+    # Band locks (no list = every band; 5g-lock --lte-bands= sets them)
+    # list lte_bands '1'
+    # list nr5g_bands '78'
+    # Cell locks (optional, re-applied at boot by 5g-cell-lock)
     # list lte_cells '275,280'            # earfcn,pci
     # list nr5g_cells '920,648768,15,78'  # pci,arfcn,scs,band
 

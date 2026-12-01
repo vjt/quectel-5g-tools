@@ -1,0 +1,28 @@
+#!/bin/sh
+# Band lists become boot-applied in quectel-5g-tools 1.11.0.
+#
+# Up to 1.10.x, 5g-cell-lock ran `5g-lock --apply` at boot only when an
+# LTE cell lock was configured, so band lists without one were never
+# applied at boot. The default config shipped Italian ones (LTE 1/3/7/20,
+# n78) that sat inert. From 1.11.0 a band list alone is applied at boot,
+# and those inert lists would lock a modem anywhere else onto Italian
+# bands.
+#
+# Keep the old meaning: with an LTE cell lock configured the lists were
+# already applied at every boot, so they stay. Without one they never
+# were: remove them, and log what was removed. The modem keeps whatever
+# bands it has (its NVM); set new ones with `5g-lock --lte-bands=...`.
+
+uci -q get quectel.modem.lte_cells >/dev/null && exit 0
+
+removed=0
+for option in lte_bands nr5g_bands; do
+    value="$(uci -q get quectel.modem.$option)" || continue
+    logger -t quectel-5g-tools "removed quectel.modem.$option ($value): band lists are applied at boot from 1.11.0, and this one never was. The modem keeps its current bands; set them with 5g-lock --lte-bands= / --nr-bands="
+    uci -q delete quectel.modem.$option
+    removed=1
+done
+
+[ "$removed" = 1 ] && uci commit quectel
+
+exit 0

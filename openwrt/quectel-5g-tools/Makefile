@@ -14,7 +14,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=quectel-5g-tools
-PKG_VERSION:=1.10.3
+PKG_VERSION:=1.11.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=MIT

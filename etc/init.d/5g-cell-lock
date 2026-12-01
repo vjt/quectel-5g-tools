@@ -1,13 +1,15 @@
 #!/bin/sh /etc/rc.common
 #
-# Re-apply the configured LTE cell lock after boot.
+# Re-apply the configured band and cell locks after boot.
 #
-# Cell locks live in the modem's volatile state: unlike band locks they
-# do NOT survive a reboot, and nothing used to re-apply them. So a lock
-# configured in UCI silently stopped being in force after every restart,
-# and the modem went back to free reselection — which on this device
-# means drifting onto whichever cell is strongest rather than whichever
-# one actually carries 5G.
+# Cell locks live in the modem's volatile state: they do NOT survive a
+# reboot, and nothing used to re-apply them. So a lock configured in UCI
+# silently stopped being in force after every restart, and the modem
+# went back to free reselection — which on this device means drifting
+# onto whichever cell is strongest rather than whichever one actually
+# carries 5G. Band locks are re-applied too, through ModemManager, so
+# UCI stays the one place they are decided; 5g-lock skips whatever is
+# already in force.
 #
 # Applying it again at boot removes the property that made cell locks
 # survivable: "if the lock strands you, reboot and it is gone". So this
@@ -28,7 +30,9 @@ start_service() {
 
     # Only meaningful when a lock is actually configured.
     cells=$(uci -q get quectel.modem.lte_cells)
-    [ -n "$cells" ] || return 0
+    [ -n "$cells" ] || [ -n "$(uci -q get quectel.modem.nr5g_cells)" ] || \
+        [ -n "$(uci -q get quectel.modem.lte_bands)" ] || \
+        [ -n "$(uci -q get quectel.modem.nr5g_bands)" ] || return 0
 
     config_get_bool enabled modem lock_at_boot 1
     [ "$enabled" = "1" ] || return 0
