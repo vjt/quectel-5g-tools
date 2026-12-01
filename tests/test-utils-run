@@ -1,0 +1,81 @@
+#!/usr/bin/env lua
+-- Test script for quectel.utils.run
+--
+-- Lua 5.1's popen():close() reports only whether pclose worked, never
+-- the command's exit status: popen("false"):close() is true. A run()
+-- built on it reports every command as successful. 5g-watchdog had
+-- exactly that, so bearer_reconnect never saw ifdown or ifup fail and
+-- logged a clean reconnect either way. utils.run takes the status from
+-- the shell instead, and both 5g-lock and 5g-watchdog use it.
+
+package.path = "lua/?.lua;lua/?/init.lua;/usr/lib/lua/?.lua;/usr/lib/lua/?/init.lua;" .. package.path
+
+local utils = require("quectel.utils")
+
+local passed = 0
+local failed = 0
+
+local function test(name, condition)
+    if condition then
+        print(string.format("  [OK] %s", name))
+        passed = passed + 1
+    else
+        print(string.format("  [FAIL] %s", name))
+        failed = failed + 1
+    end
+end
+
+print("=== Testing utils.run ===")
+print("")
+
+test("utils.run exists", type(utils.run) == "function")
+if type(utils.run) ~= "function" then
+    print("")
+    print(string.format("Results: %d passed, %d failed", passed, failed))
+    os.exit(1)
+end
+
+-- -------------------------------------------------------------------
+print("Test 1: exit status comes back")
+local _, rc = utils.run("true")
+test("true -> 0", rc == 0)
+_, rc = utils.run("false")
+test("false -> 1", rc == 1)
+_, rc = utils.run("exit 3")
+test("exit 3 -> 3", rc == 3)
+_, rc = utils.run("sh -c 'exit 137'")
+test("exit 137 -> 137", rc == 137)
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 2: output is the command's, without the status marker")
+local out
+out, rc = utils.run("echo hello")
+test("stdout captured", out == "hello\n")
+test("status 0 with output", rc == 0)
+out, rc = utils.run("printf abc")
+test("output without trailing newline kept intact", out == "abc")
+test("status 0 without trailing newline", rc == 0)
+out, rc = utils.run("echo oops >&2; exit 2")
+test("stderr captured", out == "oops\n")
+test("status 2 with stderr", rc == 2)
+out, rc = utils.run("true")
+test("no output -> empty string", out == "")
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 3: output that looks like the marker does not fool it")
+out, rc = utils.run("echo '__rc=0'; exit 4")
+test("status is the real one", rc == 4)
+test("marker-like output kept", out == "__rc=0\n")
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 4: a command that is not found")
+out, rc = utils.run("/nonexistent/command-xyz")
+test("status 127", rc == 127)
+test("shell error captured", out:find("command%-xyz") ~= nil)
+
+print("")
+print(string.format("Results: %d passed, %d failed", passed, failed))
+if failed > 0 then os.exit(1) end

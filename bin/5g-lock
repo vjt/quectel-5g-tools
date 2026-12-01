@@ -148,26 +148,13 @@ end
 -- bands, through ModemManager
 -- ---------------------------------------------------------------------
 
---- Run a shell command: output (stderr included) and exit status. The
---- status comes from the shell itself: Lua 5.1's popen():close() reports
---- only whether pclose worked, never the command's exit code.
-local function run(cmd)
-    local p = io.popen(cmd .. ' 2>&1; echo "__rc=$?"', "r")
-    if not p then return "", -1 end
-    local out = p:read("*a") or ""
-    p:close()
-    local body, rc = out:match("^(.-)__rc=(%d+)%s*$")
-    if not body then return out, -1 end
-    return body, tonumber(rc)
-end
-
 local function shell_quote(s)
     return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
 --- supported and current bands, as MM names, or nil + error
 local function mm_bands()
-    local out, code = run("mmcli -m any -J")
+    local out, code = utils.run("mmcli -m any -J")
     if code ~= 0 then
         return nil, nil, "mmcli: " .. out:gsub("%s+$", "")
     end
@@ -190,7 +177,7 @@ local function apply_bands(lte, nr)
     if bands.same(target, current) then
         return true, false
     end
-    local out, code = run("mmcli -m any --set-current-bands="
+    local out, code = utils.run("mmcli -m any --set-current-bands="
                           .. shell_quote(bands.mm_arg(target)))
     if code ~= 0 then
         return nil, "mmcli --set-current-bands: " .. out:gsub("%s+$", "")
@@ -345,7 +332,7 @@ end
 
 --- ModemManager's state for the modem, or nil.
 local function mm_state()
-    local out, code = run("mmcli -m any -J")
+    local out, code = utils.run("mmcli -m any -J")
     if code ~= 0 then return nil end
     local parsed = jsonc.parse(out)
     return type(parsed) == "table" and parsed.modem and parsed.modem.generic

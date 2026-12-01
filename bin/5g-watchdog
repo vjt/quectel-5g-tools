@@ -154,24 +154,14 @@ if posix_signal_ok then
 end
 
 -- ---------------------------------------------------------------------
--- mmcli helpers
+-- netifd helpers
 -- ---------------------------------------------------------------------
 
--- Run a command, return (stdout, exit_status). Uses io.popen so we
--- never block on a mmcli that wedges itself; the parent procd respawn
--- catches the case where we stall longer than RECOVERY_MAX_WAIT.
-local function run(cmd)
-    local p = io.popen(cmd .. " 2>&1", "r")
-    if not p then return nil, -1 end
-    local out = p:read("*a") or ""
-    local ok, _, code = p:close()
-    return out, ok and 0 or (code or 1)
-end
-
 -- Run a command, parse stdout as JSON. Returns (table, 0) on success,
--- (nil, code) otherwise. Used for `mmcli -J ...` calls.
+-- (nil, code) otherwise. Used for `ifstatus` calls. utils.run reads the
+-- exit status from the shell: Lua 5.1's popen():close() never reports it.
 local function run_json(cmd)
-    local out, code = run(cmd)
+    local out, code = utils.run(cmd)
     if code ~= 0 or not out or out == "" then return nil, code end
     local parsed = jsonc.parse(out)
     if type(parsed) ~= "table" then return nil, -1 end
@@ -256,7 +246,7 @@ end
 -- NR come back?" check is left to the caller's measure_recovery.
 local function bearer_reconnect(iface)
     log("bearer_reconnect: ifdown %s", iface)
-    local _, c1 = run(string.format("ifdown %s", iface))
+    local _, c1 = utils.run(string.format("ifdown %s", iface))
     if c1 ~= 0 then
         log("bearer_reconnect: ifdown returned %d for iface=%s", c1, iface)
         return false
@@ -269,7 +259,7 @@ local function bearer_reconnect(iface)
     end
     log("bearer_reconnect: iface %s down after %ds; ifup %s",
         iface, down_secs, iface)
-    local _, c2 = run(string.format("ifup %s", iface))
+    local _, c2 = utils.run(string.format("ifup %s", iface))
     if c2 ~= 0 then
         log("bearer_reconnect: ifup returned %d for iface=%s", c2, iface)
         return false
@@ -494,7 +484,7 @@ local function reboot_for_mute_at(mute_secs)
     -- Give the backgrounded Telegram POST a moment to leave the box;
     -- once `reboot` runs, curl dies with it.
     utils.sleep(5)
-    run("reboot")
+    utils.run("reboot")
     return true
 end
 

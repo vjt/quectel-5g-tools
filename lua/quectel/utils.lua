@@ -63,6 +63,23 @@ function M.sleep(seconds)
     end
 end
 
+--- Run a shell command: its output (stderr included) and exit status.
+-- The status comes from the shell itself: Lua 5.1's popen():close()
+-- reports only whether pclose worked, never the command's exit code.
+-- The command runs in a subshell, so an `exit` in it, or a trailing
+-- comment, cannot eat the status line.
+-- @param cmd Shell command
+-- @return output string, exit status (-1 if it could not be read)
+function M.run(cmd)
+    local p = io.popen("(\n" .. cmd .. '\n) 2>&1; echo "__rc=$?"', "r")
+    if not p then return "", -1 end
+    local out = p:read("*a") or ""
+    p:close()
+    local body, rc = out:match("^(.-)__rc=(%d+)%s*$")
+    if not body then return out, -1 end
+    return body, tonumber(rc)
+end
+
 --- Format band string (e.g., "B1" or "n78")
 -- @param band Band number
 -- @param is_nr True for NR bands
