@@ -487,10 +487,12 @@ local alerted_detach_long = false
 -- Set once per stint on a spent anchor, so the "not acting" explanation
 -- is logged and alerted once instead of every poll.
 local alerted_anchor_stuck = false
--- Set when bearer_reconnect took the interface down and every ifup
--- failed: netifd dropped its autostart on our ifdown, so nobody else
--- will bring it back. Retried every poll until ifup works.
+-- Set when bearer_reconnect took the interface down and it did not come
+-- back up: netifd dropped its autostart on our ifdown, so nobody else
+-- will bring it back. Retried every poll (bearer.restore, which also
+-- restarts ModemManager now and then) until netifd reports it up.
 local ifup_pending = false
+local ifup_retries = 0
 -- AT-probe health. probe_failing_since is the unix-ts of the first
 -- failure in the current run of failures (0 = probe is healthy).
 local probe_failing_since = 0
@@ -769,12 +771,13 @@ local function take_action(p)
         cooldown_until = last_action_ts + backoff
         if failed_cmd == "ifup" then
             -- We took the WAN down and cannot bring it back. The main
-            -- loop retries ifup every poll until it works.
+            -- loop retries every poll until it is up.
             ifup_pending = true
-            log("bearer_reconnect: %s left down after %d failed ifups; retrying every %ds",
-                bearer_iface, bearer.ATTEMPTS, poll_interval)
+            ifup_retries = 0
+            log("bearer_reconnect: %s left down after ifup; retrying every %ds",
+                bearer_iface, poll_interval)
             notify_telegram(string.format(
-                "🔻 %s 5g-watchdog took %s down and ifup keeps failing — retrying every %ds",
+                "🔻 %s 5g-watchdog took %s down and it does not come back up — retrying every %ds",
                 HOSTNAME, bearer_iface, poll_interval))
         else
             log("bearer_reconnect: ifdown %s failed %d times, interface untouched; next attempt in %ds",
@@ -863,9 +866,15 @@ while true do
         prev_wall, prev_mono = wall, mono
     end
 
-    if ifup_pending and bearer.up(bearer_deps, bearer_iface) then
-        ifup_pending = false
-        log("bearer_reconnect: ifup %s finally succeeded", bearer_iface)
+    if ifup_pending then
+        ifup_retries = ifup_retries + 1
+        if bearer.restore(bearer_deps, bearer_iface, ifup_retries) then
+            ifup_pending = false
+        end
+    end
+    if not ifup_pending and ifup_retries > 0 then
+        log("bearer_reconnect: %s finally up after %d retries", bearer_iface, ifup_retries)
+        ifup_retries = 0
         notify_telegram(string.format("✅ %s %s brought back up", HOSTNAME, bearer_iface))
     end
 

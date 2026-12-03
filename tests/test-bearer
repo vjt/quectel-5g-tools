@@ -29,22 +29,43 @@ end
 -- Fake world. rc[verb] is the list of exit statuses the next calls of
 -- that verb return (0 once the list runs out). down_after is how many
 -- ifstatus polls after ifdown it takes netifd to report the interface
--- down (nil = never).
+-- down (nil = never). up_after is the same after an accepted ifup
+-- (default 1; false = never: ifup exits 0 but the proto handler fails,
+-- as with ModemManager's MBIM channel gone, `NotOpened`). mm_heals: a
+-- ModemManager restart makes the next ifup work.
 local function world(opts)
     opts = opts or {}
     local w = { calls = {}, logs = {}, clock = 0, polls = 0, slept = 0 }
     local rc = { ifdown = opts.ifdown or {}, ifup = opts.ifup or {} }
+    local state = opts.state or "up"   -- up | going_down | down | coming_up
+    local up_after = opts.up_after
+    if up_after == nil then up_after = 1 end
     w.deps = {
         run = function(cmd)
             table.insert(w.calls, cmd)
             local verb = cmd:match("^(%S+)")
             local code = table.remove(rc[verb] or {}, 1) or 0
+            if code == 0 then
+                if verb == "ifdown" then
+                    state, w.polls = "going_down", 0
+                elseif verb == "ifup" and state ~= "up" then
+                    state, w.polls = "coming_up", 0
+                elseif cmd:find("modemmanager restart", 1, true) and opts.mm_heals then
+                    up_after = 1
+                end
+            end
             return code == 0 and "" or ("ubus call failed\n"), code
         end,
         ifstatus = function()
             w.polls = w.polls + 1
-            local down = opts.down_after and w.polls >= opts.down_after
-            return { up = not down, pending = false }
+            if state == "going_down" and opts.down_after
+                    and w.polls >= opts.down_after then
+                state = "down"
+            elseif state == "coming_up" and up_after
+                    and w.polls >= up_after then
+                state = "up"
+            end
+            return { up = (state == "up" or state == "going_down"), pending = false }
         end,
         sleep = function(s) w.clock = w.clock + s; w.slept = w.slept + s end,
         now = function() return w.clock end,
@@ -152,6 +173,69 @@ do
     test("two ifups", count(w.calls, "ifup") == 2)
     local w2 = world({ ifup = { 1, 1, 1 } })
     test("up fails after ATTEMPTS", bearer.up(w2.deps, "wwan") == false)
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 8: ifup exits 0 but the interface never comes up")
+do
+    -- jeeves, 2026-12-03 00:44 UTC: ifdown/ifup, ifup exited 0 (netifd
+    -- only queues it), the modemmanager proto failed with
+    -- DISCONNECT_FAILED, MBIM `NotOpened`. The watchdog called it a
+    -- reconnect, waited for NR, and the WAN stayed down 8.5 hours.
+    local w = world({ down_after = 1, up_after = false })
+    local ok, what = bearer.reconnect(w.deps, "wwan")
+    test("reconnect fails", ok == false)
+    test("reports ifup, so the caller keeps trying", what == "ifup")
+    test("waited UP_TIMEOUT for it", w.clock >= bearer.UP_TIMEOUT)
+    test("the interface staying down is logged", logged(w, "not up after"))
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 9: bearer.up checks the interface, not ifup's exit status")
+do
+    local w = world({ state = "down", up_after = false })
+    test("up fails", bearer.up(w.deps, "wwan") == false)
+    local w2 = world({ state = "down", up_after = 3 })
+    test("up waits for a slow bring-up", bearer.up(w2.deps, "wwan") == true)
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 10: restore restarts ModemManager when ifup alone fails")
+do
+    local w = world({ state = "down", up_after = false, mm_heals = true })
+    test("first retry comes back", bearer.restore(w.deps, "wwan", 1) == true)
+    test("ModemManager restarted once", count(w.calls, bearer.MM_RESTART) == 1)
+    test("plain ifup tried before the restart",
+         w.calls[1] == "ifup wwan" and w.calls[#w.calls] == "ifup wwan"
+         and count(w.calls, "ifup") == 2)
+    test("the restart is logged", logged(w, "restarting ModemManager"))
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 11: restore does not restart ModemManager on every retry")
+do
+    local w = world({ state = "down", up_after = false })
+    for attempt = 1, bearer.MM_RESTART_EVERY do
+        test(string.format("retry %d fails", attempt),
+             bearer.restore(w.deps, "wwan", attempt) == false)
+    end
+    test("one restart in MM_RESTART_EVERY retries",
+         count(w.calls, bearer.MM_RESTART) == 1)
+    bearer.restore(w.deps, "wwan", bearer.MM_RESTART_EVERY + 1)
+    test("then another", count(w.calls, bearer.MM_RESTART) == 2)
+end
+
+-- -------------------------------------------------------------------
+print("")
+print("Test 12: restore on an interface that comes up needs no restart")
+do
+    local w = world({ state = "down" })
+    test("comes back", bearer.restore(w.deps, "wwan", 1) == true)
+    test("no ModemManager restart", count(w.calls, bearer.MM_RESTART) == 0)
 end
 
 print("")
