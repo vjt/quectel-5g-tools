@@ -83,9 +83,9 @@ function M.get_list(config, section, option)
     return nil
 end
 
---- Replace a list option and commit the config. The one writer here, for
--- 5g-lock's band lists; unlike the getters it reports failure, because a
--- caller that changed the modem must know whether the config followed.
+--- Replace a list option and commit the config. For 5g-lock's band
+-- lists; unlike the getters it reports failure, because a caller that
+-- changed the modem must know whether the config followed.
 -- @param values list of values, or nil to delete the option
 -- @return true, or nil + error
 function M.set_list(config, section, option, values)
@@ -97,6 +97,25 @@ function M.set_list(config, section, option, values)
             local strs = {}
             for _, v in ipairs(values) do table.insert(strs, tostring(v)) end
             assert(c:set(config, section, option, strs),
+                   "cannot set " .. config .. "." .. section .. "." .. option)
+        end
+        assert(c:commit(config), "cannot commit " .. config)
+    end)
+    if not ok then return nil, tostring(err) end
+    return true
+end
+
+--- Set a single option and commit the config. For the operator 5g-lock
+-- binds a verified cell lock to; reports failure like set_list.
+-- @param value string, or nil to delete the option
+-- @return true, or nil + error
+function M.set_option(config, section, option, value)
+    local c = _cursor()
+    if not c then return nil, "UCI is not available" end
+    local ok, err = pcall(function()
+        c:delete(config, section, option)
+        if value ~= nil and value ~= "" then
+            assert(c:set(config, section, option, tostring(value)),
                    "cannot set " .. config .. "." .. section .. "." .. option)
         end
         assert(c:commit(config), "cannot commit " .. config)

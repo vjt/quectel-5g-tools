@@ -181,6 +181,28 @@ test("marker from 1.11.x never matches",
      guard.should_skip_boot_apply("275,34 1350,157\n", SIG_A) == false)
 print("")
 
+print("Test 9c: a cell lock is applied only on the operator it was verified on")
+-- A cell lock names one operator's cells. Applied on a SIM of another
+-- operator it strands that SIM until the rollback, at every boot and
+-- after every switch.
+test("bound to this operator -> apply",
+     guard.cell_lock_for_sim("22201", "22201") == "apply")
+test("bound to another operator -> other (no cell lock on this SIM)",
+     guard.cell_lock_for_sim("22201", "22210") == "other")
+-- Not knowing which SIM is in use is not evidence that the lock is
+-- wrong for it, nor that it is right: leave the locks as they are.
+test("bound, SIM unreadable -> unknown",
+     guard.cell_lock_for_sim("22201", nil) == "unknown")
+test("nothing recorded -> unbound (apply, record once verified)",
+     guard.cell_lock_for_sim(nil, "22201") == "unbound")
+test("nothing recorded, SIM unreadable -> unbound",
+     guard.cell_lock_for_sim(nil, nil) == "unbound")
+test("empty option counts as unset",
+     guard.cell_lock_for_sim("", "22201") == "unbound")
+-- A 3-digit MNC is not a 2-digit one with a digit more.
+test("22201 is not 222010", guard.cell_lock_for_sim("22201", "222010") == "other")
+print("")
+
 -- ---------------------------------------------------------------------
 -- jeeves-r15, first boot: 5g-lock changed the bands through ModemManager,
 -- which made the modem re-register; netifd then disabled and re-enabled

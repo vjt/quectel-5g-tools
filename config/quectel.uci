@@ -53,6 +53,14 @@ config modem 'modem'
 #	list lte_cells '275,280'
 #	list lte_cells '1350,427'
 #	list nr5g_cells '920,648768,15,78'
+	# The operator (MCC+MNC) the cell lock is for. The locks are the
+	# modem's, not a SIM's: on a dual-SIM router a cell lock applied on
+	# a SIM of another operator finds none of its cells. A cell lock is
+	# applied only on this operator and cleared on any other. Unset, the
+	# boot-time apply (--verify) records the SIM's operator here the
+	# first time service comes up with the lock in force. With
+	# lock_verify_seconds 0 nothing is recorded: set it by hand.
+#	option cell_lock_operator '22201'
 
 config led_bars 'led_bars'
 	option enabled '1'

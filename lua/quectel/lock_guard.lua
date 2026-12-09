@@ -136,6 +136,27 @@ function M.lock_signature(operator, lte_cells)
     return table.concat(parts, " ")
 end
 
+--- Is the configured cell lock for the SIM in use?
+--
+-- A cell lock names cells of one operator's network. On a dual-SIM
+-- router with SIMs on two operators, the other SIM finds none of them:
+-- applied there, the lock strands it until the rollback clears it. So a
+-- lock is bound to the operator it was verified on
+-- (quectel.modem.cell_lock_operator) and applied only on that one.
+-- Bands are not bound: the modem keeps them across a SIM switch anyway.
+-- @param bound cell_lock_operator (MCC+MNC), or nil/"" when unset
+-- @param sim MCC+MNC of the SIM in use, or nil when unreadable
+-- @return "apply" (bound to this operator), "unbound" (nothing recorded
+--   yet: apply, and record the operator once verified), "other" (bound
+--   to another operator: no cell lock on this SIM) or "unknown" (bound,
+--   but the SIM's operator cannot be read: leave the locks as they are)
+function M.cell_lock_for_sim(bound, sim)
+    if bound == nil or bound == "" then return "unbound" end
+    if sim == nil then return "unknown" end
+    if bound == sim then return "apply" end
+    return "other"
+end
+
 local function same_cells(a, b, key)
     if #a ~= #b then return false end
     local set = {}
