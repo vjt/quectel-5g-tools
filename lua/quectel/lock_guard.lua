@@ -125,15 +125,43 @@ end
 -- upgrade tries the list once more.
 -- @param operator MCC+MNC of the SIM in use, or nil when unreadable
 -- @param lte_cells list of {earfcn, pci}, or nil
--- @return string, e.g. "operator=22201 lte=275,34;1350,157"
-function M.lock_signature(operator, lte_cells)
+-- @param nr_cells list of {pci, arfcn, scs, band}, or nil
+-- @return string, e.g. "operator=22201 lte=275,34;1350,157", with
+--   " nr=920,648768,15,78" when an NR lock is configured
+function M.lock_signature(operator, lte_cells, nr_cells)
     local parts = { "operator=" .. (operator or "unknown") }
-    local lte = {}
+    local lte, nr = {}, {}
     for _, c in ipairs(lte_cells or {}) do
         table.insert(lte, string.format("%d,%d", c.earfcn, c.pci))
     end
+    for _, c in ipairs(nr_cells or {}) do
+        table.insert(nr, string.format("%d,%d,%d,%d", c.pci, c.arfcn, c.scs, c.band))
+    end
     if #lte > 0 then table.insert(parts, "lte=" .. table.concat(lte, ";")) end
+    if #nr > 0 then table.insert(parts, "nr=" .. table.concat(nr, ";")) end
     return table.concat(parts, " ")
+end
+
+--- Which cell locks a verify must watch, and clear if no service comes.
+--
+-- An NR lock strands the modem as surely as an LTE one, but only LTE was
+-- verified, and the rollback cleared only LTE: an NR-only lock was never
+-- checked, and with both set the rollback left the NR one in force.
+-- Every configured lock is guarded as soon as one of them is, or may be,
+-- in force: rolling back only part of what was applied can leave the
+-- part that strands the modem.
+-- @param locks list of { type = "common/4g" | "common/5g", cells = list,
+--   ok = applied, maybe = written but not confirmed (port mute) }
+-- @return list of lock types to clear on rollback; empty = no verify
+function M.locks_to_guard(locks)
+    local configured, in_force = {}, false
+    for _, l in ipairs(locks or {}) do
+        if l.cells and #l.cells > 0 then
+            table.insert(configured, l.type)
+            if l.ok or l.maybe then in_force = true end
+        end
+    end
+    return in_force and configured or {}
 end
 
 --- Is the configured cell lock for the SIM in use?

@@ -198,10 +198,11 @@ if anything failed. The modem forgets cell locks at reboot;
 `5g-cell-lock` re-applies bands and cells at boot, with `--verify`.
 
 With `--verify`, `5g-lock` watches the bearer interface after applying a
-cell lock and clears the lock if no service comes up within
-`lock_verify_seconds` (120). The list that failed is recorded in
-`/etc/5g-cell-lock.failed` together with the SIM's operator, and is not
-applied again on that operator until the list is edited. Up to 1.11.x the
+cell lock, LTE or 5G NR, and clears every configured cell lock if no
+service comes up within `lock_verify_seconds` (120); up to 1.11.x only
+LTE locks were verified and cleared. The lists that failed are recorded
+in `/etc/5g-cell-lock.failed` together with the SIM's operator, and are
+not applied again on that operator until they are edited. Up to 1.11.x the
 marker held the list alone: such a marker never matches, so the first
 boot after the upgrade tries the list once more.
 

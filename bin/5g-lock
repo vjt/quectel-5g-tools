@@ -66,8 +66,9 @@ end
 --- ~14 minutes. What rescued it then was that cell locks do not survive
 --- a reboot; now that we re-apply them at boot, that is gone, so the
 --- lock has to be able to undo itself.
+-- @param locks lock types to clear on rollback ("common/4g", "common/5g")
 -- @return true when service was seen with the lock in force
-local function verify_or_rollback(modem, verify_seconds, iface, sig)
+local function verify_or_rollback(modem, verify_seconds, iface, sig, locks)
     if verify_seconds <= 0 then
         log("verification disabled (lock_verify_seconds=0) — keeping the lock unconditionally")
         return false
@@ -96,14 +97,22 @@ local function verify_or_rollback(modem, verify_seconds, iface, sig)
             -- a radio too far gone to take the command), and it is
             -- exactly that case where the next boot must not re-apply.
             write_fail_marker(sig)
-            if modem:clear_cell_lock("common/4g") then
-                log("cell lock cleared; lte_cells left in UCI, and this list "
-                    .. "is recorded in %s so the next boot will not re-apply "
-                    .. "it — edit the list to try again", FAIL_MARKER)
+            local refused = {}
+            for _, lock_type in ipairs(locks) do
+                if not modem:clear_cell_lock(lock_type) then
+                    table.insert(refused, lock_type)
+                end
+            end
+            if #refused == 0 then
+                log("cell lock cleared (%s); the lists are left in UCI, and "
+                    .. "recorded in %s so the next boot will not re-apply "
+                    .. "them on this operator — edit them to try again",
+                    table.concat(locks, ", "), FAIL_MARKER)
             else
-                log("could NOT clear the cell lock (the radio refused the "
-                    .. "command); reboot to drop it. This list is recorded "
-                    .. "in %s so the next boot will not re-apply it",
+                log("could NOT clear the cell lock (%s: the radio refused "
+                    .. "the command); reboot to drop it. The lists are "
+                    .. "recorded in %s so the next boot will not re-apply "
+                    .. "them on this operator", table.concat(refused, ", "),
                     FAIL_MARKER)
             end
             return false
@@ -575,20 +584,20 @@ if action == "apply" then
     -- not tried again on the operator it stranded: the rollback cannot
     -- always undo such a lock, and only a reboot drops it then. Another
     -- operator's SIM is not blocked by it. See guard.lock_signature.
-    local sig = guard.lock_signature(operator, lte_cells)
-    if verify and #lte_cells > 0
+    local sig = guard.lock_signature(operator, lte_cells, nr_cells)
+    if verify and (#lte_cells > 0 or #nr_cells > 0)
             and guard.should_skip_boot_apply(read_fail_marker(), sig) then
-        log("NOT applying the cell locks: on operator %s this list left the "
+        log("NOT applying the cell locks: on operator %s these lists left the "
             .. "modem with no service before (see %s). Edit "
-            .. "quectel.modem.lte_cells to try again",
+            .. "quectel.modem.lte_cells or nr5g_cells to try again",
             operator or "unknown", FAIL_MARKER)
         os.exit(0)
     end
 
     local modem = open_at()
     local lte_ok, lte_maybe = apply_cells(modem, "4g", lte_cells)
-    failed = not lte_ok or failed
-    failed = not apply_cells(modem, "5g", nr_cells) or failed
+    local nr_ok, nr_maybe = apply_cells(modem, "5g", nr_cells)
+    failed = not lte_ok or not nr_ok or failed
 
     print("")
     print_status(modem, config)
@@ -602,13 +611,18 @@ if action == "apply" then
     -- outcome a boot-time lock must not have.
     -- Release the port for the wait: the rollback reopens it if needed.
     modem:close()
-    if verify and (lte_ok or lte_maybe) and #lte_cells > 0 then
+    local guarded = guard.locks_to_guard({
+        { type = "common/4g", cells = lte_cells, ok = lte_ok, maybe = lte_maybe },
+        { type = "common/5g", cells = nr_cells, ok = nr_ok, maybe = nr_maybe },
+    })
+    if verify and #guarded > 0 then
         local verify_seconds = quectel_uci.get_number(
             "quectel", "modem", "lock_verify_seconds", 120)
         local iface = quectel_uci.get_string(
             "quectel", "watchdog", "bearer_iface", "wwan")
         print("")
-        local verified = verify_or_rollback(modem, verify_seconds, iface, sig)
+        local verified = verify_or_rollback(modem, verify_seconds, iface, sig,
+                                            guarded)
         -- Bind the lock to the operator it was verified on, so that a SIM
         -- on another operator does not get it.
         if verified and binding == "unbound" then

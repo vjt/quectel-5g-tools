@@ -203,6 +203,44 @@ test("empty option counts as unset",
 test("22201 is not 222010", guard.cell_lock_for_sim("22201", "222010") == "other")
 print("")
 
+print("Test 9d: NR cell locks are verified and rolled back too")
+-- Only LTE was verified and only common/4g cleared: an NR-only lock was
+-- never checked, and with both set a rollback left the NR lock in force.
+local NR = { { pci = 920, arfcn = 648768, scs = 15, band = 78 } }
+local function locks(lte, lte_ok, nr, nr_ok, nr_maybe)
+    return {
+        { type = "common/4g", cells = lte, ok = lte_ok },
+        { type = "common/5g", cells = nr, ok = nr_ok, maybe = nr_maybe },
+    }
+end
+local function same_list(a, b)
+    return table.concat(a, " ") == table.concat(b, " ")
+end
+test("LTE only -> guard LTE",
+     same_list(guard.locks_to_guard(locks(LIST, true, {}, true)), { "common/4g" }))
+test("NR only -> guard NR",
+     same_list(guard.locks_to_guard(locks({}, true, NR, true)), { "common/5g" }))
+test("both -> both cleared on rollback",
+     same_list(guard.locks_to_guard(locks(LIST, true, NR, true)),
+               { "common/4g", "common/5g" }))
+test("NR written into a mute port -> still guarded",
+     same_list(guard.locks_to_guard(locks({}, true, NR, false, true)), { "common/5g" }))
+test("LTE in force, NR refused -> both cleared on rollback",
+     same_list(guard.locks_to_guard(locks(LIST, true, NR, false)),
+               { "common/4g", "common/5g" }))
+test("nothing in force -> no verify",
+     #guard.locks_to_guard(locks(LIST, false, NR, false)) == 0)
+test("no cells configured -> no verify",
+     #guard.locks_to_guard(locks({}, true, {}, true)) == 0)
+test("signature includes the NR list",
+     guard.lock_signature("22201", LIST, NR)
+         == "operator=22201 lte=275,34;1350,157 nr=920,648768,15,78")
+test("NR-only signature",
+     guard.lock_signature("22201", nil, NR) == "operator=22201 nr=920,648768,15,78")
+test("same LTE, NR added -> not the list that failed",
+     guard.should_skip_boot_apply(SIG_A, guard.lock_signature("22201", LIST, NR)) == false)
+print("")
+
 -- ---------------------------------------------------------------------
 -- jeeves-r15, first boot: 5g-lock changed the bands through ModemManager,
 -- which made the modem re-register; netifd then disabled and re-enabled
