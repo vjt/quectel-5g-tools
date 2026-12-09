@@ -23,18 +23,19 @@ local function log(fmt, ...)
     print(msg)
 end
 
--- Records a cell list that stranded the radio. Lives in /etc because it
--- has to outlive the reboot that clears the lock — /var/run is tmpfs,
--- and the whole point is to stop the next boot re-applying the same
--- list. See quectel.lock_guard.should_skip_boot_apply.
+-- Records a cell list that stranded the radio, and the operator it did
+-- it on. Lives in /etc because it has to outlive the reboot that clears
+-- the lock — /var/run is tmpfs, and the whole point is to stop the next
+-- boot re-applying the same list. See quectel.lock_guard.lock_signature
+-- and should_skip_boot_apply.
 local FAIL_MARKER = "/etc/5g-cell-lock.failed"
 
-local function cells_signature(cells)
-    local parts = {}
-    for _, c in ipairs(cells or {}) do
-        table.insert(parts, string.format("%d,%d", c.earfcn, c.pci))
-    end
-    return table.concat(parts, " ")
+local function read_fail_marker()
+    local f = io.open(FAIL_MARKER, "r")
+    if not f then return nil end
+    local s = f:read("*a")
+    f:close()
+    return s
 end
 
 local function write_fail_marker(sig)
@@ -65,10 +66,14 @@ end
 --- ~14 minutes. What rescued it then was that cell locks do not survive
 --- a reboot; now that we re-apply them at boot, that is gone, so the
 --- lock has to be able to undo itself.
-local function verify_or_rollback(modem, verify_seconds, iface, sig)
+-- @param locks lock types to clear on rollback ("common/4g", "common/5g")
+-- @param clear function(lock_type) -> true once the modem reads back no
+--   lock of that type
+-- @return true when service was seen with the lock in force
+local function verify_or_rollback(verify_seconds, iface, sig, locks, clear)
     if verify_seconds <= 0 then
         log("verification disabled (lock_verify_seconds=0) — keeping the lock unconditionally")
-        return
+        return false
     end
 
     log("verifying: waiting up to %ds for service on %s", verify_seconds, iface)
@@ -81,7 +86,7 @@ local function verify_or_rollback(modem, verify_seconds, iface, sig)
         if service_seen then
             log("service up after %ds — lock verified, keeping it", elapsed)
             clear_fail_marker()
-            return
+            return true
         end
         if guard.should_rollback({
                 elapsed = elapsed,
@@ -94,17 +99,27 @@ local function verify_or_rollback(modem, verify_seconds, iface, sig)
             -- a radio too far gone to take the command), and it is
             -- exactly that case where the next boot must not re-apply.
             write_fail_marker(sig)
-            if modem:clear_cell_lock("common/4g") then
-                log("cell lock cleared; lte_cells left in UCI, and this list "
-                    .. "is recorded in %s so the next boot will not re-apply "
-                    .. "it — edit the list to try again", FAIL_MARKER)
-            else
-                log("could NOT clear the cell lock (the radio refused the "
-                    .. "command); reboot to drop it. This list is recorded "
-                    .. "in %s so the next boot will not re-apply it",
-                    FAIL_MARKER)
+            -- Cleared like any other lock change: confirmed by reading the
+            -- lock back, never by the reply. On jeeves, 2026-12-09, the
+            -- reply to the 4G clear came after the timeout and the 5G clear
+            -- took it for its own: 4G reported refused but cleared, 5G
+            -- reported cleared but still in force.
+            local stuck = {}
+            for _, lock_type in ipairs(locks) do
+                if not clear(lock_type) then table.insert(stuck, lock_type) end
             end
-            return
+            if #stuck == 0 then
+                log("cell lock cleared (%s); the lists are left in UCI, and "
+                    .. "recorded in %s so the next boot will not re-apply "
+                    .. "them on this operator — edit them to try again",
+                    table.concat(locks, ", "), FAIL_MARKER)
+            else
+                log("could NOT confirm the cell lock cleared (%s, see above); "
+                    .. "reboot to drop it. The lists are recorded in %s so "
+                    .. "the next boot will not re-apply them on this operator",
+                    table.concat(stuck, ", "), FAIL_MARKER)
+            end
+            return false
         end
         utils.sleep(5)
     end
@@ -136,12 +151,18 @@ local function print_usage()
     print("    list nr5g_bands '78'")
     print("    list lte_cells '275,280'        # earfcn,pci")
     print("    list nr5g_cells '920,648768,15,78'  # pci,arfcn,scs,band")
+    print("    option cell_lock_operator '22201'   # MCC+MNC")
     print("")
     print("No list = every band of that RAT. Bands are set through ModemManager,")
     print("which writes one NR list to both SA and NSA. 3G bands are left alone.")
     print("A band list that leaves a locked cell outside it is refused.")
     print("The modem forgets cell locks at reboot: 5g-cell-lock re-applies")
     print("both bands and cells at boot.")
+    print("")
+    print("The locks are the modem's, not a SIM's. A cell lock is applied only")
+    print("on the operator in cell_lock_operator; on another operator's SIM it")
+    print("is cleared. Unset, --apply --verify records the SIM's operator there")
+    print("the first time service comes up with the lock in force.")
 end
 
 -- ---------------------------------------------------------------------
@@ -165,6 +186,26 @@ local function mm_bands()
         return nil, nil, "mmcli: no modem information"
     end
     return generic["supported-bands"] or {}, generic["current-bands"] or {}
+end
+
+--- MCC+MNC of the SIM in use, as ModemManager reads it from the SIM, or
+--- nil when it cannot be read (no SIM, "--", mmcli failing).
+local function sim_operator()
+    local out, code = utils.run("mmcli -m any -J")
+    if code ~= 0 then return nil end
+    local parsed = jsonc.parse(out)
+    local sim = type(parsed) == "table" and parsed.modem and parsed.modem.generic
+                and parsed.modem.generic.sim
+    if type(sim) ~= "string" or not sim:match("^/org/freedesktop/ModemManager1/SIM/%d+$") then
+        return nil
+    end
+    out, code = utils.run("mmcli -i " .. shell_quote(sim) .. " -J")
+    if code ~= 0 then return nil end
+    parsed = jsonc.parse(out)
+    local props = type(parsed) == "table" and parsed.sim and parsed.sim.properties
+    local op = type(props) == "table" and props["operator-code"]
+    if type(op) ~= "string" or not op:match("^%d%d%d%d%d%d?$") then return nil end
+    return op
 end
 
 --- Bring the modem's bands to the given lists (nil = every band).
@@ -274,12 +315,16 @@ local function print_config(config)
                               and format_lte_cells(config.lte_cells) or "none"))
     print("  5G NR cells: " .. (config.nr5g_cells and #config.nr5g_cells > 0
                                 and format_nr_cells(config.nr5g_cells) or "none"))
+    print("  Cell lock operator: " .. quectel_uci.get_string(
+        "quectel", "modem", "cell_lock_operator",
+        "any (the first verified apply records it)"))
 end
 
 local function print_status(modem, config)
     print_config(config)
     print("")
     print("Modem:")
+    print("  SIM operator: " .. (sim_operator() or "unknown"))
     print_band_status(modem)
     print_cell_lock_status(modem)
 end
@@ -345,6 +390,7 @@ local function mm_state()
     return type(parsed) == "table" and parsed.modem and parsed.modem.generic
            and parsed.modem.generic.state or nil
 end
+
 
 -- ---------------------------------------------------------------------
 -- main
@@ -518,10 +564,44 @@ if action == "apply" then
         if not back then log("band change: %s; going on with the cell locks", how) end
     end
 
+    -- A cell lock names cells of one operator's network: another
+    -- operator's SIM finds none of them. It is applied only on the
+    -- operator it was verified on. See guard.cell_lock_for_sim.
+    local lte_cells, nr_cells = config.lte_cells or {}, config.nr5g_cells or {}
+    local operator, binding, bound
+    if #lte_cells > 0 or #nr_cells > 0 then
+        bound = quectel_uci.get_string("quectel", "modem", "cell_lock_operator", nil)
+        operator = sim_operator()
+        binding = guard.cell_lock_for_sim(bound, operator)
+        if binding == "unknown" then
+            log("the cell lock is for operator %s, and the SIM's operator "
+                .. "cannot be read: cell locks left as they are", bound)
+            os.exit(1)
+        elseif binding == "other" then
+            log("the cell lock is for operator %s, the SIM in use is %s: "
+                .. "not applied", bound, operator)
+            lte_cells, nr_cells = {}, {}
+        end
+    end
+
+    -- With --verify (boot, SIM switch) a list that stranded the modem is
+    -- not tried again on the operator it stranded: the rollback cannot
+    -- always undo such a lock, and only a reboot drops it then. Another
+    -- operator's SIM is not blocked by it. See guard.lock_signature.
+    local sig = guard.lock_signature(operator, lte_cells, nr_cells)
+    if verify and (#lte_cells > 0 or #nr_cells > 0)
+            and guard.should_skip_boot_apply(read_fail_marker(), sig) then
+        log("NOT applying the cell locks: on operator %s these lists left the "
+            .. "modem with no service before (see %s). Edit "
+            .. "quectel.modem.lte_cells or nr5g_cells to try again",
+            operator or "unknown", FAIL_MARKER)
+        os.exit(0)
+    end
+
     local modem = open_at()
-    local lte_ok, lte_maybe = apply_cells(modem, "4g", config.lte_cells)
-    failed = not lte_ok or failed
-    failed = not apply_cells(modem, "5g", config.nr5g_cells) or failed
+    local lte_ok, lte_maybe = apply_cells(modem, "4g", lte_cells)
+    local nr_ok, nr_maybe = apply_cells(modem, "5g", nr_cells)
+    failed = not lte_ok or not nr_ok or failed
 
     print("")
     print_status(modem, config)
@@ -535,15 +615,40 @@ if action == "apply" then
     -- outcome a boot-time lock must not have.
     -- Release the port for the wait: the rollback reopens it if needed.
     modem:close()
-    if verify and (lte_ok or lte_maybe)
-            and config.lte_cells and #config.lte_cells > 0 then
+    local guarded = guard.locks_to_guard({
+        { type = "common/4g", cells = lte_cells, ok = lte_ok, maybe = lte_maybe },
+        { type = "common/5g", cells = nr_cells, ok = nr_ok, maybe = nr_maybe },
+    })
+    if verify and #guarded > 0 then
         local verify_seconds = quectel_uci.get_number(
             "quectel", "modem", "lock_verify_seconds", 120)
         local iface = quectel_uci.get_string(
             "quectel", "watchdog", "bearer_iface", "wwan")
         print("")
-        verify_or_rollback(modem, verify_seconds, iface,
-                           cells_signature(config.lte_cells))
+        local verified = verify_or_rollback(verify_seconds, iface, sig, guarded,
+            function(lock_type)
+                return apply_cells(modem, lock_type == "common/4g" and "4g" or "5g", {})
+            end)
+        -- Bind the lock to the operator it was verified on, so that a SIM
+        -- on another operator does not get it.
+        if verified and binding == "unbound" then
+            if not operator then
+                log("the SIM's operator cannot be read: the cell lock is not "
+                    .. "bound to an operator; set quectel.modem.cell_lock_operator "
+                    .. "(MCC+MNC) by hand")
+            else
+                local ok, err = quectel_uci.set_option(
+                    "quectel", "modem", "cell_lock_operator", operator)
+                if ok then
+                    log("cell lock verified on operator %s: recorded in "
+                        .. "quectel.modem.cell_lock_operator, a SIM on another "
+                        .. "operator will not get it", operator)
+                else
+                    log("cell lock verified on operator %s, but not recorded "
+                        .. "in UCI: %s", operator, tostring(err))
+                end
+            end
+        end
     end
 
     modem:close()

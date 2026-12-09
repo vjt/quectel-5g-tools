@@ -197,6 +197,27 @@ config exactly, and leaves alone what already matches. It exits non-zero
 if anything failed. The modem forgets cell locks at reboot;
 `5g-cell-lock` re-applies bands and cells at boot, with `--verify`.
 
+With `--verify`, `5g-lock` watches the bearer interface after applying a
+cell lock, LTE or 5G NR, and clears every configured cell lock if no
+service comes up within `lock_verify_seconds` (120); up to 1.11.x only
+LTE locks were verified and cleared. The lists that failed are recorded
+in `/etc/5g-cell-lock.failed` together with the SIM's operator, and are
+not applied again on that operator until they are edited. Up to 1.11.x the
+marker held the list alone: such a marker never matches, so the first
+boot after the upgrade tries the list once more.
+
+**Dual-SIM routers.** The locks are the modem's, not a SIM's. Band lists
+stay in the modem across a SIM switch, with or without these tools, so a
+SIM on another operator needs its bands in the list. A cell lock names
+cells of one operator's network: it is applied only on the operator in
+`quectel.modem.cell_lock_operator` (MCC+MNC), and cleared on a SIM of any
+other. When the option is unset, `--apply --verify` (at boot, and after a
+SIM switch from luci-app-modemctl) records the SIM's operator there the
+first time service comes up with the lock in force. With
+`lock_verify_seconds` 0 nothing is recorded: set it by hand. To move the
+lock to another operator, set the option to that operator, or delete it
+to record it again.
+
 Up to 1.10.x bands were set over AT and applied at boot only with an
 LTE cell lock configured; band lists without one sat unused (the default
 config shipped LTE 1/3/7/20 and n78). From 1.11.0 band lists are always
@@ -395,6 +416,7 @@ config modem 'modem'
     # Cell locks (optional, re-applied at boot by 5g-cell-lock)
     # list lte_cells '275,280'            # earfcn,pci
     # list nr5g_cells '920,648768,15,78'  # pci,arfcn,scs,band
+    # option cell_lock_operator '22201'   # MCC+MNC the cell lock is for
 
 config led_bars 'led_bars'
     option enabled '1'

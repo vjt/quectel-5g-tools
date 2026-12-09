@@ -100,7 +100,8 @@ end
 -- Editing the list counts as new intent and clears the block, which
 -- also gives the operator an obvious way out: change the config.
 -- @param marker contents of the failure marker, or nil when absent
--- @param current the currently configured cell list, same format
+-- @param current the signature of what is about to be applied, see
+--   lock_signature
 -- @return true when the apply should be skipped
 function M.should_skip_boot_apply(marker, current)
     if type(marker) ~= "string" then return false end
@@ -110,6 +111,78 @@ function M.should_skip_boot_apply(marker, current)
     local m = norm(marker)
     if m == "" then return false end
     return m == norm(current)
+end
+
+--- What a failed lock records in the marker, and what the next apply
+--- compares it with: the operator of the SIM in use and the cell list.
+--
+-- The locks in UCI are the modem's, not a SIM's, so a dual-SIM router
+-- applies the same list whichever SIM is in use. A list that strands a
+-- SIM on another operator says nothing about the first one: recording
+-- the list alone blocked it on both. With the operator in the signature
+-- a failure blocks that list on that operator only. A marker written
+-- without it (up to 1.11.x) never matches, so the first boot after the
+-- upgrade tries the list once more.
+-- @param operator MCC+MNC of the SIM in use, or nil when unreadable
+-- @param lte_cells list of {earfcn, pci}, or nil
+-- @param nr_cells list of {pci, arfcn, scs, band}, or nil
+-- @return string, e.g. "operator=22201 lte=275,34;1350,157", with
+--   " nr=920,648768,15,78" when an NR lock is configured
+function M.lock_signature(operator, lte_cells, nr_cells)
+    local parts = { "operator=" .. (operator or "unknown") }
+    local lte, nr = {}, {}
+    for _, c in ipairs(lte_cells or {}) do
+        table.insert(lte, string.format("%d,%d", c.earfcn, c.pci))
+    end
+    for _, c in ipairs(nr_cells or {}) do
+        table.insert(nr, string.format("%d,%d,%d,%d", c.pci, c.arfcn, c.scs, c.band))
+    end
+    if #lte > 0 then table.insert(parts, "lte=" .. table.concat(lte, ";")) end
+    if #nr > 0 then table.insert(parts, "nr=" .. table.concat(nr, ";")) end
+    return table.concat(parts, " ")
+end
+
+--- Which cell locks a verify must watch, and clear if no service comes.
+--
+-- An NR lock strands the modem as surely as an LTE one, but only LTE was
+-- verified, and the rollback cleared only LTE: an NR-only lock was never
+-- checked, and with both set the rollback left the NR one in force.
+-- Every configured lock is guarded as soon as one of them is, or may be,
+-- in force: rolling back only part of what was applied can leave the
+-- part that strands the modem.
+-- @param locks list of { type = "common/4g" | "common/5g", cells = list,
+--   ok = applied, maybe = written but not confirmed (port mute) }
+-- @return list of lock types to clear on rollback; empty = no verify
+function M.locks_to_guard(locks)
+    local configured, in_force = {}, false
+    for _, l in ipairs(locks or {}) do
+        if l.cells and #l.cells > 0 then
+            table.insert(configured, l.type)
+            if l.ok or l.maybe then in_force = true end
+        end
+    end
+    return in_force and configured or {}
+end
+
+--- Is the configured cell lock for the SIM in use?
+--
+-- A cell lock names cells of one operator's network. On a dual-SIM
+-- router with SIMs on two operators, the other SIM finds none of them:
+-- applied there, the lock strands it until the rollback clears it. So a
+-- lock is bound to the operator it was verified on
+-- (quectel.modem.cell_lock_operator) and applied only on that one.
+-- Bands are not bound: the modem keeps them across a SIM switch anyway.
+-- @param bound cell_lock_operator (MCC+MNC), or nil/"" when unset
+-- @param sim MCC+MNC of the SIM in use, or nil when unreadable
+-- @return "apply" (bound to this operator), "unbound" (nothing recorded
+--   yet: apply, and record the operator once verified), "other" (bound
+--   to another operator: no cell lock on this SIM) or "unknown" (bound,
+--   but the SIM's operator cannot be read: leave the locks as they are)
+function M.cell_lock_for_sim(bound, sim)
+    if bound == nil or bound == "" then return "unbound" end
+    if sim == nil then return "unknown" end
+    if bound == sim then return "apply" end
+    return "other"
 end
 
 local function same_cells(a, b, key)
