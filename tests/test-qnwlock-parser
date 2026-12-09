@@ -61,8 +61,11 @@ test("pci=280", result and result.cells[1] and result.cells[1].pci == 280)
 print("")
 
 -- Test 4: 5G cell lock
+-- The modem's own reply (RM520N-GL, 2026-12-09): one cell, no count
+-- before it. The previous fixture had a count ("common/5g",1,920,...),
+-- which the modem never sends, so a lock in force read back as none.
 print("Test 4: 5G cell lock")
-local sample_5g = '+QNWLOCK: "common/5g",1,920,648768,15,78\n\nOK'
+local sample_5g = '+QNWLOCK: "common/5g",920,648768,30,78\r\n\r\nOK'
 result = parser.parse_qnwlock(sample_5g)
 test("result parsed", result ~= nil)
 test("type=5g", result and result.type == "5g")
@@ -70,8 +73,13 @@ test("num_cells=1", result and result.num_cells == 1)
 test("1 cell", result and #result.cells == 1)
 test("pci=920", result and result.cells[1] and result.cells[1].pci == 920)
 test("arfcn=648768", result and result.cells[1] and result.cells[1].arfcn == 648768)
-test("scs=15", result and result.cells[1] and result.cells[1].scs == 15)
+test("scs=30", result and result.cells[1] and result.cells[1].scs == 30)
 test("band=78", result and result.cells[1] and result.cells[1].band == 78)
+print("")
+
+print("Test 4b: an NR reply of unknown shape is unread, not 'no lock'")
+result = parser.parse_qnwlock('+QNWLOCK: "common/5g",1,920,648768,30,78\n\nOK')
+test("returns nil", result == nil)
 print("")
 
 -- Test 5: 5G no cell lock

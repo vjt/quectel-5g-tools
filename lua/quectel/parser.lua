@@ -431,20 +431,26 @@ function M.parse_qnwlock(text)
             return { type = "4g", num_cells = num_cells, cells = cells }
 
         elseif lock_type == "common/5g" then
-            local num_cells = tonumber(values[2]) or 0
-            local cells = {}
-            -- Groups of pci,arfcn,scs,band starting at index 3
-            local i = 3
-            while i + 3 <= #values do
-                table.insert(cells, {
-                    pci = tonumber(values[i]),
-                    arfcn = tonumber(values[i + 1]),
-                    scs = tonumber(values[i + 2]),
-                    band = tonumber(values[i + 3]),
-                })
-                i = i + 4
+            -- One cell at most, and no count before it, unlike 4G. As the
+            -- RM520N-GL answers (read on hardware, 2026-12-09):
+            --   +QNWLOCK: "common/5g",920,648768,30,78   locked
+            --   +QNWLOCK: "common/5g",0                  no lock
+            -- This used to expect a count first, so a lock in force read
+            -- back as no cells: 5g-lock rewrote it three times, each a
+            -- reselection, and reported it not in force.
+            if #values == 5 then
+                return { type = "5g", num_cells = 1, cells = { {
+                    pci = tonumber(values[2]),
+                    arfcn = tonumber(values[3]),
+                    scs = tonumber(values[4]),
+                    band = tonumber(values[5]),
+                } } }
             end
-            return { type = "5g", num_cells = num_cells, cells = cells }
+            if #values == 2 and tonumber(values[2]) == 0 then
+                return { type = "5g", num_cells = 0, cells = {} }
+            end
+            -- Anything else is not a reply we know: unread, not "none".
+            return nil
         end
     end
     return nil
