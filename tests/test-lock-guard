@@ -156,6 +156,31 @@ test("whitespace-insensitive",
      guard.should_skip_boot_apply("  275,34   1350,999 ", "275,34 1350,999") == true)
 print("")
 
+print("Test 9b: a failure blocks that list on that operator only")
+-- The locks are the modem's, not a SIM's: a dual-SIM router applies the
+-- same list on either SIM. A list that strands SIM 2 on another operator
+-- used to be blocked for SIM 1 too, at every boot, until someone edited
+-- lte_cells. The operator is now part of what failed.
+local LIST = { { earfcn = 275, pci = 34 }, { earfcn = 1350, pci = 157 } }
+local SIG_A = guard.lock_signature("22201", LIST)
+local SIG_B = guard.lock_signature("22210", LIST)
+test("signature names the operator and the list",
+     SIG_A == "operator=22201 lte=275,34;1350,157")
+test("unreadable operator is recorded as unknown",
+     guard.lock_signature(nil, LIST) == "operator=unknown lte=275,34;1350,157")
+test("failed on operator B -> still applied on operator A",
+     guard.should_skip_boot_apply(SIG_B .. "\n", SIG_A) == false)
+test("failed on operator A -> skipped on operator A",
+     guard.should_skip_boot_apply(SIG_A .. "\n", SIG_A) == true)
+test("other list, same operator -> applied",
+     guard.should_skip_boot_apply(SIG_A, guard.lock_signature("22201",
+         { { earfcn = 275, pci = 34 } })) == false)
+-- 1.11.x wrote the bare list: it never matches, so the first boot after
+-- the upgrade tries the list once more.
+test("marker from 1.11.x never matches",
+     guard.should_skip_boot_apply("275,34 1350,157\n", SIG_A) == false)
+print("")
+
 -- ---------------------------------------------------------------------
 -- jeeves-r15, first boot: 5g-lock changed the bands through ModemManager,
 -- which made the modem re-register; netifd then disabled and re-enabled

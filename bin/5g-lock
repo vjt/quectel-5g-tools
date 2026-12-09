@@ -23,18 +23,19 @@ local function log(fmt, ...)
     print(msg)
 end
 
--- Records a cell list that stranded the radio. Lives in /etc because it
--- has to outlive the reboot that clears the lock — /var/run is tmpfs,
--- and the whole point is to stop the next boot re-applying the same
--- list. See quectel.lock_guard.should_skip_boot_apply.
+-- Records a cell list that stranded the radio, and the operator it did
+-- it on. Lives in /etc because it has to outlive the reboot that clears
+-- the lock — /var/run is tmpfs, and the whole point is to stop the next
+-- boot re-applying the same list. See quectel.lock_guard.lock_signature
+-- and should_skip_boot_apply.
 local FAIL_MARKER = "/etc/5g-cell-lock.failed"
 
-local function cells_signature(cells)
-    local parts = {}
-    for _, c in ipairs(cells or {}) do
-        table.insert(parts, string.format("%d,%d", c.earfcn, c.pci))
-    end
-    return table.concat(parts, " ")
+local function read_fail_marker()
+    local f = io.open(FAIL_MARKER, "r")
+    if not f then return nil end
+    local s = f:read("*a")
+    f:close()
+    return s
 end
 
 local function write_fail_marker(sig)
@@ -165,6 +166,26 @@ local function mm_bands()
         return nil, nil, "mmcli: no modem information"
     end
     return generic["supported-bands"] or {}, generic["current-bands"] or {}
+end
+
+--- MCC+MNC of the SIM in use, as ModemManager reads it from the SIM, or
+--- nil when it cannot be read (no SIM, "--", mmcli failing).
+local function sim_operator()
+    local out, code = utils.run("mmcli -m any -J")
+    if code ~= 0 then return nil end
+    local parsed = jsonc.parse(out)
+    local sim = type(parsed) == "table" and parsed.modem and parsed.modem.generic
+                and parsed.modem.generic.sim
+    if type(sim) ~= "string" or not sim:match("^/org/freedesktop/ModemManager1/SIM/%d+$") then
+        return nil
+    end
+    out, code = utils.run("mmcli -i " .. shell_quote(sim) .. " -J")
+    if code ~= 0 then return nil end
+    parsed = jsonc.parse(out)
+    local props = type(parsed) == "table" and parsed.sim and parsed.sim.properties
+    local op = type(props) == "table" and props["operator-code"]
+    if type(op) ~= "string" or not op:match("^%d%d%d%d%d%d?$") then return nil end
+    return op
 end
 
 --- Bring the modem's bands to the given lists (nil = every band).
@@ -518,6 +539,22 @@ if action == "apply" then
         if not back then log("band change: %s; going on with the cell locks", how) end
     end
 
+    -- With --verify (boot, SIM switch) a list that stranded the modem is
+    -- not tried again on the operator it stranded: the rollback cannot
+    -- always undo such a lock, and only a reboot drops it then. Another
+    -- operator's SIM is not blocked by it. See guard.lock_signature.
+    local has_lte_cells = config.lte_cells and #config.lte_cells > 0
+    local operator = has_lte_cells and sim_operator() or nil
+    local sig = guard.lock_signature(operator, config.lte_cells)
+    if verify and has_lte_cells
+            and guard.should_skip_boot_apply(read_fail_marker(), sig) then
+        log("NOT applying the cell locks: on operator %s this list left the "
+            .. "modem with no service before (see %s). Edit "
+            .. "quectel.modem.lte_cells to try again",
+            operator or "unknown", FAIL_MARKER)
+        os.exit(0)
+    end
+
     local modem = open_at()
     local lte_ok, lte_maybe = apply_cells(modem, "4g", config.lte_cells)
     failed = not lte_ok or failed
@@ -542,8 +579,7 @@ if action == "apply" then
         local iface = quectel_uci.get_string(
             "quectel", "watchdog", "bearer_iface", "wwan")
         print("")
-        verify_or_rollback(modem, verify_seconds, iface,
-                           cells_signature(config.lte_cells))
+        verify_or_rollback(modem, verify_seconds, iface, sig)
     end
 
     modem:close()

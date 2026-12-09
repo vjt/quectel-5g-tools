@@ -100,7 +100,8 @@ end
 -- Editing the list counts as new intent and clears the block, which
 -- also gives the operator an obvious way out: change the config.
 -- @param marker contents of the failure marker, or nil when absent
--- @param current the currently configured cell list, same format
+-- @param current the signature of what is about to be applied, see
+--   lock_signature
 -- @return true when the apply should be skipped
 function M.should_skip_boot_apply(marker, current)
     if type(marker) ~= "string" then return false end
@@ -110,6 +111,29 @@ function M.should_skip_boot_apply(marker, current)
     local m = norm(marker)
     if m == "" then return false end
     return m == norm(current)
+end
+
+--- What a failed lock records in the marker, and what the next apply
+--- compares it with: the operator of the SIM in use and the cell list.
+--
+-- The locks in UCI are the modem's, not a SIM's, so a dual-SIM router
+-- applies the same list whichever SIM is in use. A list that strands a
+-- SIM on another operator says nothing about the first one: recording
+-- the list alone blocked it on both. With the operator in the signature
+-- a failure blocks that list on that operator only. A marker written
+-- without it (up to 1.11.x) never matches, so the first boot after the
+-- upgrade tries the list once more.
+-- @param operator MCC+MNC of the SIM in use, or nil when unreadable
+-- @param lte_cells list of {earfcn, pci}, or nil
+-- @return string, e.g. "operator=22201 lte=275,34;1350,157"
+function M.lock_signature(operator, lte_cells)
+    local parts = { "operator=" .. (operator or "unknown") }
+    local lte = {}
+    for _, c in ipairs(lte_cells or {}) do
+        table.insert(lte, string.format("%d,%d", c.earfcn, c.pci))
+    end
+    if #lte > 0 then table.insert(parts, "lte=" .. table.concat(lte, ";")) end
+    return table.concat(parts, " ")
 end
 
 local function same_cells(a, b, key)
